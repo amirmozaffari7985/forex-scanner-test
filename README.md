@@ -1,1 +1,0 @@
-# forex-scanner-test

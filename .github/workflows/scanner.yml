@@ -1,0 +1,56 @@
+name: Forex scanner
+
+# Starts by itself Monday-Friday at 08:00 Tehran time (04:30 UTC).
+# The later triggers (08:10, 08:40, 09:10 Tehran) are backups for when GitHub starts late or skips one;
+# they exit by themselves if a scan is already running.
+# Each run lasts at most 4 hours and starts the next one, until 18:00 Tehran time.
+# Manual test: Actions tab -> "Forex scanner" -> Run workflow -> test_minutes = 10
+on:
+  schedule:
+    - cron: "30 4 * * 1-5"
+    - cron: "40 4 * * 1-5"
+    - cron: "10 5 * * 1-5"
+    - cron: "40 5 * * 1-5"
+  workflow_dispatch:
+    inputs:
+      test_minutes:
+        description: "Test run: minutes to run (ignores the time window). Leave empty for a normal run"
+        required: false
+        default: ""
+      origin:
+        description: "Internal - do not fill"
+        required: false
+        default: ""
+      count:
+        description: "Internal - do not fill"
+        required: false
+        default: ""
+      seen:
+        description: "Internal - do not fill"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run scanner
+        env:
+          TWELVE_DATA_KEY: ${{ secrets.TWELVE_DATA_KEY }}
+          TG_TOKEN: ${{ secrets.TG_TOKEN }}
+          TG_CHAT: ${{ secrets.TG_CHAT }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TEST_MINUTES: ${{ github.event.inputs.test_minutes }}
+          INPUT_ORIGIN: ${{ github.event.inputs.origin }}
+          INPUT_COUNT: ${{ github.event.inputs.count }}
+          INPUT_SEEN: ${{ github.event.inputs.seen }}
+        run: python -u scanner.py

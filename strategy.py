@@ -252,9 +252,36 @@ def bollinger(closes: List[float], period: int = 20, dev: float = 1.0):
     return mid, up, lo
 
 
+def momentum_ok(m2: List[Candle], idx: int, direction: str,
+                body_mult: float = 0.0, close_frac: float = 0.0, look: int = 20) -> bool:
+    """Optional 'breakout with momentum' test on the entry candle m2[idx].
+    body_mult  > 0: the body must be at least body_mult x the average body of the previous
+                    `look` candles.
+    close_frac > 0: the candle must close in the last close_frac of its range
+                    (SELL: near the low, BUY: near the high).
+    Both 0 = filter off (always True)."""
+    c = m2[idx]
+    if body_mult > 0:
+        prev = m2[max(0, idx - look):idx]
+        if not prev:
+            return False
+        avg = sum(abs(p.c - p.o) for p in prev) / len(prev)
+        if abs(c.c - c.o) < body_mult * avg:
+            return False
+    if close_frac > 0:
+        rng = c.h - c.l
+        if rng <= 0:
+            return False
+        off = (c.c - c.l) if direction == "SELL" else (c.h - c.c)
+        if off > close_frac * rng:
+            return False
+    return True
+
+
 def run_engine(h2: List[Candle], m15: List[Candle], m2: List[Candle],
                start_time: Optional[int] = None,
-               bb_period: int = 20, bb_dev: float = 1.0) -> Result:
+               bb_period: int = 20, bb_dev: float = 1.0,
+               body_mult: float = 0.0, close_frac: float = 0.0) -> Result:
     """Replay the whole strategy over CLOSED candles, in time order.
 
     The replay is deterministic: running it again on the same data (or on the
@@ -383,7 +410,7 @@ def run_engine(h2: List[Candle], m15: List[Candle], m2: List[Candle],
                 lo_, hi_ = self.cand
                 fired = c.c < lo_ if d == "SELL" else c.c > hi_
                 dropped = c.c > hi_ if d == "SELL" else c.c < lo_
-                if fired:
+                if fired and momentum_ok(m2, idx, d, body_mult, close_frac):
                     self._fire(idx, time_)
                     return True
                 if dropped:

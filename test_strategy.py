@@ -268,5 +268,24 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(len(b.signals), 1)
 
 
+class MomentumFilterTests(unittest.TestCase):
+    def _c(self, t, o, h, l, c):
+        return S.Candle(t, o, h, l, c, 120)
+
+    def test_filter_off_always_true(self):
+        m2 = [self._c(i * 120, 1, 1.1, 0.9, 1) for i in range(3)]
+        self.assertTrue(S.momentum_ok(m2, 2, "SELL"))
+
+    def test_body_and_close_rules_sell(self):
+        base = [self._c(i * 120, 1.0, 1.01, 0.99, 1.001) for i in range(20)]   # body 0.001
+        big = self._c(2400, 1.0, 1.0, 0.95, 0.951)       # body 0.049, closes near the low
+        self.assertTrue(S.momentum_ok(base + [big], 20, "SELL", body_mult=2, close_frac=0.2))
+        small = self._c(2400, 1.0, 1.0, 0.99, 0.9995)    # tiny body
+        self.assertFalse(S.momentum_ok(base + [small], 20, "SELL", body_mult=2))
+        far = self._c(2400, 1.0, 1.0, 0.95, 0.98)        # closes far from the low
+        self.assertFalse(S.momentum_ok(base + [far], 20, "SELL", close_frac=0.2))
+        self.assertTrue(S.momentum_ok(base + [far], 20, "BUY", close_frac=0.7))
+
+
 if __name__ == "__main__":
     unittest.main()

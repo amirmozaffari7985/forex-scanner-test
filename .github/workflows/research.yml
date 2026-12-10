@@ -15,22 +15,10 @@ on:
         description: "Last day, e.g. 2026-12-08"
         required: true
         default: "2026-12-08"
-      period:
-        description: "Bollinger periods, comma separated"
+      grid:
+        description: 'Layer-3 settings to try, JSON, e.g. {"attempts":[1,2],"stop_mode":["peak","mid"]} (empty = file as it is)'
         required: false
-        default: "14,20,30"
-      dev:
-        description: "Bollinger deviations, comma separated"
-        required: false
-        default: "1,1.5,2"
-      body:
-        description: "Min body vs average body (0 = off), comma separated"
-        required: false
-        default: "0,1.5,2"
-      close:
-        description: "Close near extreme fraction (0 = off), comma separated"
-        required: false
-        default: "0,0.2,0.3"
+        default: '{"attempts":[1,2],"stop_mode":["peak","mid"],"cancel_tolerance_frac":[0,0.1,0.3]}'
       symbols:
         description: "Optional: only these, e.g. EURUSD,XAUUSD (empty = all five)"
         required: false
@@ -74,10 +62,7 @@ jobs:
           DATA_DIR: data
           SW_FROM: ${{ github.event.inputs.from }}
           SW_TO: ${{ github.event.inputs.to }}
-          SW_PERIOD: ${{ github.event.inputs.period }}
-          SW_DEV: ${{ github.event.inputs.dev }}
-          SW_BODY: ${{ github.event.inputs.body }}
-          SW_CLOSE: ${{ github.event.inputs.close }}
+          SW_GRID: ${{ github.event.inputs.grid }}
           SW_SYMBOLS: ${{ github.event.inputs.symbols }}
         run: python -u sweep.py
       - name: Save the results

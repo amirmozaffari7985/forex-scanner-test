@@ -1,0 +1,191 @@
+"""
+engine.py - the glue. It knows NO rules of its own for the three layers; it only runs them in order.
+
+  layer_h2.py   LAYER 1  direction (MFI period 1 on 2-hour candles)
+  layer_m15.py  LAYER 2  tooth, locked zone, break (RSI on 15-minute candles)
+  layer_m2.py   LAYER 3  entry and stop loss (Bollinger on 2-minute candles)
+  core.py / indicators.py  candles, time, indicator formulas
+
+What the engine itself decides (general rules, not layer rules):
+  * the day starts at `start_time`; everything before it is forgotten, only the H2 state of the last
+    candle closed before it is taken over;
+  * at most one setup per direction; a new H2 state starts (or restarts) the setup of its direction;
+    an H2 change never cancels a running setup;
+  * the first signal wins: it restarts the setup of the opposite direction from zero.
+
+Everything is computed from CLOSED candles, in time order, so re-running it on the same data (or the
+same data plus new candles) repeats the same past events. The live scanner, the backtests and the
+tests all call run_engine().
+
+To try other settings without editing a layer file:
+  run_engine(h2, m15, m2, start_time, h2_cfg={...}, m15_cfg={...}, m2_cfg={"bb_dev": 1.5})
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import List, Optional, Tuple
+
+import layer_h2
+import layer_m15
+import layer_m2
+# re-exported so the other files can keep using `import engine as S`
+from core import (H1, H2, M1, M2, M15, TEHRAN_OFFSET, Candle, _aggregate, build_m2,  # noqa: F401
+                  closed_only, sofia_offset)
+from indicators import bollinger, rsi_mt5, stochastic_mt5, typical  # noqa: F401
+from layer_h2 import mfi1_states  # noqa: F401
+from layer_m15 import is_tooth as _is_tooth  # noqa: F401
+from layer_m2 import WARMUP_SECONDS as M2_WARMUP_SECONDS  # noqa: F401
+from layer_m2 import fractal_stop, momentum_ok  # noqa: F401
+
+build_h2 = layer_h2.build
+
+
+@dataclass
+class Signal:
+    direction: str  # "BUY" or "SELL"
+    time: int  # close time of the candle that confirmed the signal
+    break_time: int  # close time of the M15 candle that confirmed the M15 layer
+    entry: float = 0.0
+    stop: float = 0.0
+    info: dict = field(default_factory=dict)  # candle open times that led to the signal
+    h2_changed: bool = False  # kept for compatibility, always False
+
+
+@dataclass
+class Result:
+    direction: Optional[str] = None  # H2 direction right now
+    mode: str = "WAIT_H2"  # WAIT_H2 / M15 / M2 (M2: at least one setup is in the 2-minute stage)
+    need_m2_from: Optional[int] = None  # epoch from which 1-minute data is needed
+    signals: List[Signal] = field(default_factory=list)
+    log: List[Tuple[int, str, str]] = field(default_factory=list)
+
+
+class Track:
+    """One setup of one direction: an M15 setup and, after its break, an M2 setup."""
+
+    def __init__(self, direction, start_time, h2_t, ctx15, ctx2, res):
+        self.direction, self.h2_t = direction, h2_t
+        self.ctx15, self.ctx2, self.res = ctx15, ctx2, res
+        self.m15 = layer_m15.Setup(ctx15, direction, start_time)
+        self.m2 = None
+
+    @property
+    def mode(self):
+        return "M2" if self.m2 is not None else "M15"
+
+    def on_m15(self, idx, time_):
+        for kind, text in self.m15.on_candle(idx, time_):
+            self.res.log.append((time_, kind, text))
+            if kind == "M15_BREAK":
+                self.m2 = layer_m2.Setup(self.ctx2, self.direction, self.m15.break_open, self.m15.break_close)
+            elif kind == "M15_CANCEL":
+                self.m2 = None
+
+    def on_m2(self, idx, time_) -> bool:
+        """Returns True when this candle produced a signal."""
+        if self.m2 is None:
+            return False
+        events, sig = self.m2.on_candle(idx, time_)
+        for kind, text in events:
+            self.res.log.append((time_, kind, text))
+        if sig is None:
+            return False
+        info = {"h2": self.h2_t, "tooth": self.m15.tooth_t, "m15_break": self.m15.break_open, **sig["info"]}
+        self.res.signals.append(Signal(self.direction, time_, self.m15.break_close,
+                                       sig["entry"], sig["stop"], info, False))
+        self.res.log.append((time_, "SIGNAL", self.direction))
+        self.m15.reset(time_)
+        self.m2 = None
+        return True
+
+
+def run_engine(h2: List[Candle], m15: List[Candle], m2: List[Candle],
+               start_time: Optional[int] = None,
+               h2_cfg: Optional[dict] = None, m15_cfg: Optional[dict] = None,
+               m2_cfg: Optional[dict] = None) -> Result:
+    """Replay the whole strategy over CLOSED candles, in time order.
+
+    start_time: start of the trading day (UTC epoch). Everything before it is forgotten; only the
+    H2 state of the last candle closed before it is taken over.
+    """
+    res = Result()
+    h2c = layer_h2.config(h2_cfg)
+    states = layer_h2.states(h2, h2c)
+    ctx15 = layer_m15.prepare(m15, m15_cfg)
+    ctx2 = layer_m2.prepare(m2, m2_cfg)
+
+    events = []
+    for i, c in enumerate(h2):
+        if states[i] is not None:
+            events.append((c.close_time, 0, i))
+    for j, c in enumerate(m15):
+        events.append((c.close_time, 1, j))
+    for k, c in enumerate(m2):
+        events.append((c.close_time, 2, k))
+    events.sort()
+
+    def state_candle(idx):
+        """Open time of the H2 candle where the current state began."""
+        j = idx
+        while j - 1 >= 0 and states[j - 1] == states[idx]:
+            j -= 1
+        return h2[j].t
+
+    def new_track(direction, time_, h2_t):
+        return Track(direction, time_, h2_t, ctx15, ctx2, res)
+
+    hstate = None
+    hdir = None
+    slots = {"BUY": None, "SELL": None}
+    started = start_time is None
+    last_h2 = None
+
+    def begin_day():
+        nonlocal started, hdir
+        started = True
+        if hstate is not None and last_h2 is not None:
+            hdir = layer_h2.direction(hstate)
+            slots[hdir] = new_track(hdir, start_time, state_candle(last_h2))
+            res.log.append((start_time, "DAY_START", hdir))
+
+    for time_, prio, idx in events:
+        if not started and time_ >= start_time:
+            begin_day()
+        if prio == 0:  # ---------------- H2 candle closed
+            st = states[idx]
+            last_h2 = idx
+            if not started:
+                hstate = st
+                continue
+            if st != hstate:
+                hstate = st
+                hdir = layer_h2.direction(st)
+                slots[hdir] = new_track(hdir, time_, state_candle(idx))
+                res.log.append((time_, "H2_FLIP", hdir))
+            continue
+        if not started:
+            continue
+        order = [d for d in ((hdir,) + (("SELL" if hdir == "BUY" else "BUY"),)) if d and slots[d]]
+        for d in order:
+            tr = slots[d]
+            if prio == 1:
+                tr.on_m15(idx, time_)
+            elif tr.on_m2(idx, time_):
+                opp = "SELL" if d == "BUY" else "BUY"
+                if slots[opp] is not None:  # first signal wins
+                    slots[opp] = new_track(opp, time_, slots[opp].h2_t)
+                    res.log.append((time_, "OPPOSITE_RESET", opp))
+                break
+    if not started:
+        begin_day()
+
+    active = [t for t in slots.values() if t is not None]
+    res.direction = hdir
+    if not active:
+        res.mode = "WAIT_H2"
+    else:
+        in_m2 = [t for t in active if t.mode == "M2"]
+        res.mode = "M2" if in_m2 else "M15"
+        if in_m2:
+            res.need_m2_from = min(t.m15.break_open for t in in_m2) - M2_WARMUP_SECONDS
+    return res

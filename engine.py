@@ -35,7 +35,6 @@ from indicators import bollinger, rsi_mt5, stochastic_mt5, typical  # noqa: F401
 from layer_h2 import mfi1_states  # noqa: F401
 from layer_m15 import is_tooth as _is_tooth  # noqa: F401
 from layer_m2 import WARMUP_SECONDS as M2_WARMUP_SECONDS  # noqa: F401
-from layer_m2 import fractal_stop, momentum_ok  # noqa: F401
 
 build_h2 = layer_h2.build
 
@@ -77,7 +76,8 @@ class Track:
         for kind, text in self.m15.on_candle(idx, time_):
             self.res.log.append((time_, kind, text))
             if kind == "M15_BREAK":
-                self.m2 = layer_m2.Setup(self.ctx2, self.direction, self.m15.break_open, self.m15.break_close)
+                self.m2 = layer_m2.Setup(self.ctx2, self.direction, self.m15.break_open,
+                                         self.m15.break_close, zone=self.m15.bz)
             elif kind == "M15_CANCEL":
                 self.m2 = None
 
@@ -88,6 +88,10 @@ class Track:
         events, sig = self.m2.on_candle(idx, time_)
         for kind, text in events:
             self.res.log.append((time_, kind, text))
+            if kind == "M2_INVALID":      # the 2-minute layer gave up: wait for the next M15 tooth
+                self.m15.reset(time_)
+                self.m2 = None
+                return False
         if sig is None:
             return False
         info = {"h2": self.h2_t, "tooth": self.m15.tooth_t, "m15_break": self.m15.break_open, **sig["info"]}

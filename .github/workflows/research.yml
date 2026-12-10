@@ -1,0 +1,91 @@
+name: Offline research
+
+# Manual run: Actions tab -> "Offline research" -> Run workflow
+# 1) downloads 1-minute candles (free, Dukascopy) for the five symbols, once (cached),
+# 2) runs hundreds of parameter sets offline over those candles (no Twelve Data credits),
+# 3) sends the summary to Telegram and saves sweep_result.csv in the run's Artifacts.
+on:
+  workflow_dispatch:
+    inputs:
+      from:
+        description: "First day, e.g. 2026-09-01"
+        required: true
+        default: "2026-09-01"
+      to:
+        description: "Last day, e.g. 2026-12-08"
+        required: true
+        default: "2026-12-08"
+      period:
+        description: "Bollinger periods, comma separated"
+        required: false
+        default: "14,20,30"
+      dev:
+        description: "Bollinger deviations, comma separated"
+        required: false
+        default: "1,1.5,2"
+      body:
+        description: "Min body vs average body (0 = off), comma separated"
+        required: false
+        default: "0,1.5,2"
+      close:
+        description: "Close near extreme fraction (0 = off), comma separated"
+        required: false
+        default: "0,0.2,0.3"
+      symbols:
+        description: "Optional: only these, e.g. EURUSD,XAUUSD (empty = all five)"
+        required: false
+        default: ""
+
+jobs:
+  research:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Cache downloaded candles
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: data
+          key: candles-${{ github.event.inputs.from }}-${{ github.event.inputs.to }}
+      - name: Download 1-minute candles
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p data && cd data
+          for s in eurusd usdchf usdcad eurjpy xauusd; do
+            ok=0
+            for try in 1 2 3; do
+              if npx --yes dukascopy-node -i $s -from ${{ github.event.inputs.from }} -to ${{ github.event.inputs.to }} -t m1 -f csv; then ok=1; break; fi
+              echo "retry $s ($try)"; sleep 20
+            done
+            [ $ok = 1 ] || echo "FAILED: $s"
+          done
+          find . -name "*.csv" | head -20
+      - name: Run the offline sweep
+        env:
+          TG_TOKEN: ${{ secrets.TG_TOKEN }}
+          TG_CHAT: ${{ secrets.TG_CHAT }}
+          DATA_DIR: data
+          SW_FROM: ${{ github.event.inputs.from }}
+          SW_TO: ${{ github.event.inputs.to }}
+          SW_PERIOD: ${{ github.event.inputs.period }}
+          SW_DEV: ${{ github.event.inputs.dev }}
+          SW_BODY: ${{ github.event.inputs.body }}
+          SW_CLOSE: ${{ github.event.inputs.close }}
+          SW_SYMBOLS: ${{ github.event.inputs.symbols }}
+        run: python -u sweep.py
+      - name: Save the results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sweep-result
+          path: |
+            sweep_result.csv
+            sweep_summary.txt
+          if-no-files-found: ignore

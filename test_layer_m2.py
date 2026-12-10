@@ -1,24 +1,30 @@
-"""Tests for the current layer_m2.py (two failed retracement attempts below the 50% line)."""
+"""Tests for the current layer_m2.py (impulse, pullback, exhaustion, rejection, volatility-sized stop)."""
 import unittest
 
 import layer_m2 as L
 from core import Candle
 
 
-def mk(prices, hi_extra=0.2, base=1000, spikes=None):
-    spikes = spikes or {}
-    out, p = [], prices[0]
-    for i, c in enumerate(prices):
+def mk(seq, base=1000, w=1.0):
+    out, p = [], seq[0]
+    for i, c in enumerate(seq):
         o = p
-        hi = max(o, c) + hi_extra + spikes.get(i, 0.0)
-        out.append(Candle(base + i * 120, o, hi, min(o, c) - hi_extra, c, 120))
+        out.append(Candle(base + i * 120, o, max(o, c) + w * 0.5, min(o, c) - w * 0.5, c, 120))
         p = c
     return out
 
 
-def run(m2, direction, zone, **cfg):
+PRE = [100 + ((-1) ** i) * 0.5 for i in range(30)]
+IMPULSE = [98, 96, 94, 92, 90, 88, 86, 84, 82, 80]
+PULLBACK = [82, 84, 86, 87, 89, 91, 90, 88]          # up to 91, then a bearish rejection candle
+BREAK_CLOSE = 1000 + 30 * 120
+ZONE = (100, 110)
+
+
+def run(seq, direction="SELL", zone=ZONE, **cfg):
+    m2 = mk(seq)
     ctx = L.prepare(m2, cfg)
-    st = L.Setup(ctx, direction, 0, 1000, zone)
+    st = L.Setup(ctx, direction, 0, BREAK_CLOSE, zone)
     events, sigs = [], []
     for i in range(len(m2)):
         ev, sig = st.on_candle(i, m2[i].close_time)
@@ -27,69 +33,69 @@ def run(m2, direction, zone, **cfg):
             break
         if sig:
             sigs.append((i, sig))
-    return events, sigs
+    return events, sigs, ctx
 
 
-SELL = [96, 95, 94, 93, 94, 96, 98, 97, 97.5, 99, 98.5, 98, 97, 96]   # zone (100,110) -> mid 105
-
-
-class NewM2Layer(unittest.TestCase):
-    def test_sell_signal_on_second_attempt(self):
-        ev, sigs = run(mk(SELL), "SELL", (100, 110), stop_mode="mid")
+class FreeHandM2Layer(unittest.TestCase):
+    def test_sell_signal_on_the_rejection_candle(self):
+        _, sigs, ctx = run(PRE + IMPULSE + PULLBACK)
         self.assertEqual(len(sigs), 1)
         i, s = sigs[0]
-        self.assertEqual(i, 10)
-        self.assertEqual(s["stop"], 105.0)          # behind the middle line
-        self.assertEqual(s["entry"], 98.5)
-        self.assertEqual([e[0] for e in ev].count("M2_ATTEMPT"), 2)
-
-    def test_default_stop_is_behind_the_attempt_peaks(self):
-        _, sigs = run(mk(SELL), "SELL", (100, 110))
-        s = sigs[0][1]
-        self.assertAlmostEqual(s["stop"], 99.2)     # highest high from the first peak up to the entry
-        self.assertGreater(s["stop"], s["entry"])
-
-    def test_one_attempt_setting_enters_earlier(self):
-        _, sigs = run(mk(SELL), "SELL", (100, 110), attempts=1)
-        self.assertEqual(sigs[0][0], 7)
-
-    def test_crossing_the_middle_line_is_allowed(self):
-        m2 = mk(SELL, spikes={8: 8.0})              # wick up to ~105.7, above the middle line (105)
-        _, sigs = run(m2, "SELL", (100, 110))
-        self.assertEqual(len(sigs), 1)
-        self.assertAlmostEqual(sigs[0][1]["stop"], 105.7)   # the wick is inside the stop
-
-    def test_close_beyond_the_top_line_cancels(self):
-        prices = list(SELL)
-        prices[8] = 112.0                           # a candle closes beyond the top line (110)
-        ev, sigs = run(mk(prices), "SELL", (100, 110))
-        self.assertIn("M2_INVALID", [e[0] for e in ev])
-        self.assertEqual(sigs, [])
-
-    def test_wick_beyond_the_top_line_is_tolerated_in_close_mode(self):
-        m2 = mk(SELL, spikes={8: 14.0})             # wick to ~111.7, but the close stays low
-        ev, _ = run(m2, "SELL", (100, 110))
-        self.assertNotIn("M2_INVALID", [e[0] for e in ev])
-        ev, _ = run(m2, "SELL", (100, 110), cancel_mode="wick")
-        self.assertIn("M2_INVALID", [e[0] for e in ev])
-
-    def test_entry_below_mid_option(self):
-        _, sigs = run(mk(SELL), "SELL", (90, 110), entry_below_mid=True)    # mid 100, entry 98.5 -> allowed
-        self.assertEqual(len(sigs), 1)
-        _, sigs = run(mk(SELL), "SELL", (80, 100), entry_below_mid=True)    # mid 90, entry 98.5 -> refused
-        self.assertEqual(sigs, [])
+        self.assertEqual(i, len(PRE + IMPULSE + PULLBACK) - 1)
+        self.assertEqual(s["entry"], 88)
+        atr = ctx.atr[i]
+        self.assertAlmostEqual(s["stop"], 91.5 + 0.3 * atr)       # pullback high + buffer
+        self.assertGreater(s["stop"] - s["entry"], 1.0 * atr)     # not closer than the minimum risk
 
     def test_buy_is_the_mirror(self):
-        mirror = [200 - p for p in SELL]
-        _, sigs = run(mk(mirror), "BUY", (90, 100), stop_mode="mid")
+        mirror = [200 - p for p in PRE + IMPULSE + PULLBACK]
+        _, sigs, _ = run(mirror, "BUY", zone=(90, 100))
         self.assertEqual(len(sigs), 1)
-        self.assertEqual(sigs[0][0], 10)
-        self.assertEqual(sigs[0][1]["stop"], 95.0)
-        self.assertGreater(sigs[0][1]["entry"], sigs[0][1]["stop"])
+        self.assertEqual(sigs[0][1]["entry"], 112)
+        self.assertLess(sigs[0][1]["stop"], 112)
 
-    def test_first_attempt_level_option(self):
-        _, sigs = run(mk(SELL), "SELL", (100, 110), rsi_level=99.0)
+    def test_shallow_pullback_gives_no_signal(self):
+        _, sigs, _ = run(PRE + IMPULSE + [82, 83, 84, 83, 82, 81])
         self.assertEqual(sigs, [])
+
+    def test_too_deep_pullback_cancels_the_setup(self):
+        ev, sigs, _ = run(PRE + IMPULSE + [84, 90, 96, 102, 104, 100])
+        self.assertIn("M2_INVALID", [e[0] for e in ev])
+        self.assertEqual(sigs, [])
+
+    def test_close_beyond_the_zone_top_cancels(self):
+        ev, _, _ = run(PRE + IMPULSE + [90, 100, 112])
+        self.assertIn("M2_INVALID", [e[0] for e in ev])
+
+    def test_stale_setup_is_cancelled(self):
+        ev, sigs, _ = run(PRE + IMPULSE + PULLBACK, max_age_candles=5)
+        self.assertIn("M2_INVALID", [e[0] for e in ev])
+        self.assertEqual(sigs, [])
+
+    def test_rsi_exhaustion_is_required(self):
+        _, sigs, _ = run(PRE + IMPULSE + PULLBACK, rsi_hot=101.0)
+        self.assertEqual(sigs, [])
+        _, sigs, _ = run(PRE + IMPULSE + PULLBACK, rsi_hot=0)       # filter off
+        self.assertEqual(len(sigs), 1)
+
+    def test_minimum_risk_widens_the_stop(self):
+        _, sigs, ctx = run(PRE + IMPULSE + PULLBACK, min_risk_atr=3.0)
+        s = sigs[0][1]
+        self.assertAlmostEqual(s["stop"] - s["entry"], 3.0 * ctx.atr[sigs[0][0]])
+
+    def test_too_large_risk_is_skipped(self):
+        _, sigs, _ = run(PRE + IMPULSE + PULLBACK, max_risk_atr=1.0)
+        self.assertEqual(sigs, [])
+
+    def test_small_impulse_is_ignored(self):
+        _, sigs, _ = run(PRE + IMPULSE + PULLBACK, min_leg_atr=50.0)
+        self.assertEqual(sigs, [])
+
+    def test_atr_series(self):
+        m2 = mk([1, 2, 3, 2, 3, 4], w=0.0)
+        a = L.atr_series(m2, 3)
+        self.assertIsNone(a[1])
+        self.assertIsNotNone(a[2])
 
     def test_unknown_setting_is_refused(self):
         with self.assertRaises(ValueError):

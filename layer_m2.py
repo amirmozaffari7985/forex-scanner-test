@@ -1,80 +1,64 @@
 """
 layer_m2.py - LAYER 3 (2-minute): the entry and the stop loss.   <- the layer you will change most
 
-THIS VERSION: "pullback into a real impulse, rejection, volatility-sized stop"  (SELL; BUY is the mirror)
-Everything is measured in units of the instrument's own volatility (ATR of the 2-minute candles), so the
-same numbers work on EURUSD, USDCHF, USDCAD, EURJPY and gold.
+THIS VERSION: "failed retracement attempts, the 50% line is only a reference" (SELL; BUY is the mirror)
+  * When the M15 layer breaks, take the M15 tooth zone: top line = its high, bottom = its low,
+    middle line mid = (high + low) / 2.
+  * Price retraces up. Reaching or crossing the middle line is FINE (we have not entered yet).
+    What it must not do is go well beyond the TOP line: a 2-minute candle that closes beyond the top
+    line (plus a small tolerance, cancel_tolerance_frac x zone height) cancels the whole setup and
+    the engine goes back to the M15 layer to wait for the next tooth (event "M2_INVALID"). A wick
+    through the top line is allowed (cancel_mode "close"); "wick" makes wicks count, "none" leaves
+    the cancel to the M15 layer alone (a close of an M15 candle beyond the zone).
+  * Entry: RSI(rsi_period) on M2 Close. An "attempt" is an inverted V of the RSI (it rises, turns down).
+    attempt 1 counts only if its peak is >= rsi_level (default 0 = no requirement; BUY: <= 100 - level);
+    attempt 2 and later are any new inverted V (>= retry_min_level if set). When the number of attempts
+    reaches `attempts` (default 2) the close of the candle that turned down is the signal.
+    entry_below_mid=True additionally requires that candle to close back below the middle line.
+  * Stop loss (stop_mode), always plus stop_buffer_frac x zone height (room for a wick that is thrown
+    toward the line):
+      "mid_or_peak" (default): behind the middle line, and also behind the highest high of the
+              retracement (from the first attempt's peak up to the entry candle) if that went higher,
+              so a wick through the middle line is inside the stop;
+      "mid" : behind the middle line only (skipped when the entry is not below the line);
+      "peak": behind the highest high of the retracement only.
+  * After a signal the engine goes back to the M15 layer for the next tooth.
 
-  1. IMPULSE. After the M15 break, keep the lowest low `ext`. The leg is  top - ext  where top is the high of
-     the M15 tooth zone. The leg must be at least min_leg_atr x ATR: the break must have real movement behind
-     it; a tiny leg is not worth trading.
-  2. PULLBACK. From `ext` price retraces up; pb_high is its highest high since `ext`. The retracement
-     depth  (pb_high - ext)  must be between pb_min_frac and pb_max_frac of the leg. Too shallow = no
-     correction to enter on; too deep (>= pb_max_frac, or a close beyond the zone top) = the move failed:
-     the whole setup is cancelled and the engine goes back to the M15 layer (event "M2_INVALID").
-     A new lower low restarts the pullback measurement. A setup older than max_age_candles is stale and cancelled.
-  3. EXHAUSTION. The RSI(rsi_period) of the 2-minute candles reached rsi_hot or more somewhere in the last
-     rsi_lookback candles (the pullback was stretched). BUY: <= 100 - rsi_hot.
-  4. REJECTION = ENTRY. The candle closes bearish AND below the lowest low of the previous trigger_bars
-     candles: buyers failed and sellers took over. The entry is its close.
-  5. STOP. Above pb_high + stop_atr_buf x ATR (room for a wick), but never closer than min_risk_atr x ATR
-     (a stop inside normal noise is just a gift). If the risk would be larger than max_risk_atr x ATR the
-     setup is skipped (too late / too stretched); it is kept alive and may trigger later.
-
-These numbers are a starting hypothesis built from market structure, NOT tuned on data.
 To change this layer: replace this file only. Keep the names `CONFIG`, `config`, `WARMUP_SECONDS`,
 `prepare`, `Setup`. Setup(ctx, direction, break_open, break_close, zone) with zone = (low, high) of the
 broken M15 tooth. Setup.on_candle(idx, time_) returns (events, signal): events = list of (event, text)
 for the log ("M2_INVALID" sends the engine back to the M15 layer), signal = None or
 {"entry", "stop", "info"} (info = candle open times shown in the alert).
-Older versions: layer_m2_50line.py (two failed RSI attempts), layer_m2_bollinger.py.
+Older versions: layer_m2_bollinger.py (Bollinger entry).
 """
 from __future__ import annotations
 
-from typing import List, Optional
+from typing import List
 
 from core import Candle, merged_config
 from indicators import rsi_mt5
 
 CONFIG = {
-    "atr_period": 14,
-    "min_leg_atr": 3.0,        # impulse leg (zone top -> lowest low) must be >= this x ATR
-    "pb_min_frac": 0.25,       # pullback depth, fraction of the leg: at least
-    "pb_max_frac": 0.75,       # ... and below this (otherwise the setup is cancelled)
     "rsi_period": 2,
-    "rsi_hot": 80.0,           # pullback stretched: RSI >= this (BUY: <= 100 - this); 0 = off
-    "rsi_lookback": 6,         # ... within the last this many candles
-    "trigger_bars": 2,         # entry candle must close beyond the extreme of this many previous candles
-    "stop_atr_buf": 0.3,       # stop = pullback extreme + this x ATR
-    "min_risk_atr": 1.0,       # stop never closer than this x ATR
-    "max_risk_atr": 3.5,       # skip when the risk would be larger than this x ATR
-    "max_age_candles": 90,     # a setup older than this many 2-minute candles is cancelled
-    "cancel_tolerance_frac": 0.1,  # a close beyond the zone top by more than this x zone height cancels
+    "rsi_level": 0.0,             # attempt 1: SELL RSI peak >= this; BUY trough <= 100 - this (0 = off)
+    "attempts": 2,                # failed attempts needed before the entry
+    "retry_min_level": 0.0,       # later attempts: same idea (0 = off)
+    "stop_mode": "mid_or_peak",   # "mid_or_peak", "mid" or "peak" (see above)
+    "stop_buffer_frac": 0.05,     # stop = reference +/- this fraction of the M15 zone height
+    "cancel_mode": "close",       # "close", "wick" or "none" (see above)
+    "cancel_tolerance_frac": 0.1, # how far beyond the top line is still tolerated (x zone height)
+    "entry_below_mid": False,     # True: the entry candle must close back below the middle line
 }
 
-# 1-minute history needed before the M15 break so ATR and RSI are warmed up
+# 1-minute history needed before the M15 break so the RSI is warmed up
 WARMUP_SECONDS = 90 * 60
 
 
 def config(override=None) -> dict:
-    return merged_config(CONFIG, override, "M2")
-
-
-def atr_series(m2: List[Candle], period: int) -> List[Optional[float]]:
-    """Wilder ATR of the candles (None until `period` candles exist)."""
-    out: List[Optional[float]] = [None] * len(m2)
-    tr = []
-    for i, c in enumerate(m2):
-        pc = m2[i - 1].c if i else c.o
-        tr.append(max(c.h - c.l, abs(c.h - pc), abs(c.l - pc)))
-    if len(m2) < period:
-        return out
-    a = sum(tr[:period]) / period
-    out[period - 1] = a
-    for i in range(period, len(m2)):
-        a = (a * (period - 1) + tr[i]) / period
-        out[i] = a
-    return out
+    cfg = merged_config(CONFIG, override, "M2")
+    if cfg["stop_mode"] not in ("mid_or_peak", "mid", "peak") or cfg["cancel_mode"] not in ("close", "wick", "none"):
+        raise ValueError("M2: stop_mode must be 'mid_or_peak', 'mid' or 'peak'; cancel_mode must be 'close', 'wick' or 'none'")
+    return cfg
 
 
 class Context:
@@ -82,7 +66,6 @@ class Context:
         self.m2 = m2
         self.cfg = cfg
         self.rsi = rsi_mt5([c.c for c in m2], cfg["rsi_period"])
-        self.atr = atr_series(m2, cfg["atr_period"])
 
 
 def prepare(m2: List[Candle], override=None) -> Context:
@@ -95,75 +78,70 @@ class Setup:
         self.direction = direction
         self.break_open, self.break_close = break_open, break_close
         self.lo, self.hi = zone
+        self.mid = (self.lo + self.hi) / 2.0
         self.height = self.hi - self.lo
-        self.first_idx = None
-        self.ext = None        # SELL: lowest low since the break; BUY: highest high
-        self.ext_idx = None
-        self.pb = None         # SELL: highest high since ext; BUY: lowest low
+        self.first_idx = None     # first 2-minute candle after the M15 break
+        self.attempts = 0
+        self.last_turn = None     # candle where the last attempt turned back
+        self.peak_idx = []        # candle indexes of the attempts' peaks
 
     def on_candle(self, idx: int, time_: int):
-        m2, cfg, ctx = self.ctx.m2, self.ctx.cfg, self.ctx
+        m2, cfg, rsi = self.ctx.m2, self.ctx.cfg, self.ctx.rsi
         c = m2[idx]
         d = self.direction
-        sell = d == "SELL"
+        events = []
         if c.t < self.break_close:
-            return [], None
+            return events, None
         if self.first_idx is None:
             self.first_idx = idx
-        # --- cancels: stale, or a close well beyond the zone top
-        if idx - self.first_idx > cfg["max_age_candles"]:
-            return [("M2_INVALID", f"{d} stale")], None
-        tol = cfg["cancel_tolerance_frac"] * self.height
-        if (sell and c.c > self.hi + tol) or (not sell and c.c < self.lo - tol):
-            return [("M2_INVALID", f"{d} beyond the zone top")], None
-        # --- track the impulse extreme and the pullback extreme
-        if self.ext is None or (sell and c.l < self.ext) or (not sell and c.h > self.ext):
-            self.ext, self.ext_idx = (c.l if sell else c.h), idx
-            self.pb = None
-            return [], None
-        self.pb = (c.h if self.pb is None else max(self.pb, c.h)) if sell else \
-                  (c.l if self.pb is None else min(self.pb, c.l))
-        atr = ctx.atr[idx]
-        if atr is None or atr <= 0:
-            return [], None
-        top = self.hi if sell else self.lo
-        leg = (top - self.ext) if sell else (self.ext - top)
-        if leg < cfg["min_leg_atr"] * atr:
-            return [], None
-        depth = (self.pb - self.ext) if sell else (self.ext - self.pb)
-        if depth >= cfg["pb_max_frac"] * leg:
-            return [("M2_INVALID", f"{d} pullback too deep")], None
-        if depth < cfg["pb_min_frac"] * leg:
-            return [], None
-        # --- exhaustion of the pullback
-        if cfg["rsi_hot"] > 0:
-            window = ctx.rsi[max(0, idx - cfg["rsi_lookback"]): idx]
-            vals = [r for r in window if r is not None]
-            if not vals:
-                return [], None
-            if sell and max(vals) < cfg["rsi_hot"]:
-                return [], None
-            if not sell and min(vals) > 100.0 - cfg["rsi_hot"]:
-                return [], None
-        # --- rejection candle
-        prev = m2[max(self.ext_idx + 1, idx - cfg["trigger_bars"]): idx]
-        if not prev:
-            return [], None
+        sell = d == "SELL"
+        # 1) the TOP line must not be passed by much (the middle line may be crossed)
+        if cfg["cancel_mode"] != "none":
+            tol = cfg["cancel_tolerance_frac"] * self.height
+            if sell:
+                beyond = (c.c if cfg["cancel_mode"] == "close" else c.h) > self.hi + tol
+            else:
+                beyond = (c.c if cfg["cancel_mode"] == "close" else c.l) < self.lo - tol
+            if beyond:
+                return [("M2_INVALID", f"{d} beyond the top line")], None
+        # 2) look for a turn of the RSI (the peak candle is idx - 1)
+        if idx - 2 < 0 or idx - 1 < self.first_idx:
+            return events, None
+        r0, r1, r2 = rsi[idx], rsi[idx - 1], rsi[idx - 2]
+        if r0 is None or r1 is None or r2 is None:
+            return events, None
         if sell:
-            ok = c.c < c.o and c.c < min(x.l for x in prev)
+            turn, level = (r1 > r2 and r0 < r1), r1
         else:
-            ok = c.c > c.o and c.c > max(x.h for x in prev)
-        if not ok:
-            return [], None
-        # --- stop sized by volatility
-        buf = cfg["stop_atr_buf"] * atr
-        stop = (self.pb + buf) if sell else (self.pb - buf)
-        risk = (stop - c.c) if sell else (c.c - stop)
-        floor = cfg["min_risk_atr"] * atr
-        if risk < floor:
-            stop = (c.c + floor) if sell else (c.c - floor)
-            risk = floor
-        if risk > cfg["max_risk_atr"] * atr:
-            return [], None
-        info = {"signal": c.t, "peak": m2[idx - 1].t, "ext": m2[self.ext_idx].t}
-        return [], {"entry": c.c, "stop": stop, "info": info}
+            turn, level = (r1 < r2 and r0 > r1), 100.0 - r1
+        if not turn:
+            return events, None
+        if self.attempts == 0:
+            if level < cfg["rsi_level"]:
+                return events, None
+        elif idx - 1 <= self.last_turn or level < cfg["retry_min_level"]:
+            return events, None      # must be a NEW attempt after the last turn
+        self.attempts += 1
+        self.last_turn = idx
+        self.peak_idx.append(idx - 1)
+        events.append(("M2_ATTEMPT", f"{d} #{self.attempts} rsi_peak={r1:.1f}"))
+        if self.attempts < cfg["attempts"]:
+            return events, None
+        if cfg["entry_below_mid"] and ((sell and c.c >= self.mid) or (not sell and c.c <= self.mid)):
+            return events, None
+        buf = cfg["stop_buffer_frac"] * self.height
+        seg = m2[self.peak_idx[0]: idx + 1]
+        ref_peak = max(x.h for x in seg) if sell else min(x.l for x in seg)
+        if cfg["stop_mode"] == "peak":
+            ref = ref_peak
+        elif cfg["stop_mode"] == "mid":
+            ref = self.mid
+        else:
+            ref = max(self.mid, ref_peak) if sell else min(self.mid, ref_peak)
+        stop = (ref + buf) if sell else (ref - buf)
+        if (sell and stop <= c.c) or (not sell and stop >= c.c):
+            return events, None      # the stop would not be behind the entry
+        info = {"peak": m2[self.peak_idx[-1]].t, "signal": c.t, "mid": self.mid}
+        if len(self.peak_idx) > 1:
+            info["peak1"] = m2[self.peak_idx[0]].t
+        return events, {"entry": c.c, "stop": stop, "info": info}

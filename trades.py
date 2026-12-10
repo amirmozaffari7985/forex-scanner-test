@@ -50,12 +50,20 @@ def one_line(day, name, sig, j):
     if j["cls"] == "EXCELLENT" and j["mfe_r"] >= 6.0:   # an even bigger move: three ticks
         mark = "✅✅✅"
     h2_arrow = "↘️" if sig.direction == "BUY" else "↗️"   # the finished H2 candle = the current trend
-    return "\n".join([
+    lines = [
         f"{R.server_hm(t)} - {name} - {direction} - {mark} {_r(round(j['realized_r'], 1))}",
         f"(H2) - {h2_arrow} {_t(info.get('h2'), t)}",
         f"(M15) - {_t(info.get('tooth'), t)}",
-        f"(M2) - ▶️ {_t(t, t)}",
-    ])
+    ]
+    if info.get("mfi_peak") is not None:
+        parts = []
+        if info.get("mfi_peak1") is not None:
+            parts.append(f"{_t(info['mfi_peak1'], t)} 1️⃣")
+        parts.append(f"{_t(info['mfi_peak'], t)} 2️⃣")
+        lines.append("(M2) - " + " - ".join(parts))
+    else:
+        lines.append(f"(M2) - ▶️ {_t(t, t)}")
+    return "\n".join(lines)
 
 
 def main():

@@ -128,6 +128,12 @@ def details_text(sig) -> str:
         out.append(f"• دو ساعته: {server_hm(i['h2'])}")
     if i.get("tooth") is not None:
         out.append(f"• دندانه ۱۵ دقیقه: {server_hm(i['tooth'])}")
+    if i.get("peak") is not None:
+        out.append(f"• اوج اصلاح ۲ دقیقه (RSI): {server_hm(i['peak'])}")
+    if i.get("mfi_peak1") is not None:
+        out.append(f"• قله اول ۲ دقیقه (MFI): {server_hm(i['mfi_peak1'])}")
+    if i.get("mfi_peak") is not None:
+        out.append(f"• قله دوم ۲ دقیقه (MFI): {server_hm(i['mfi_peak'])}")
     if i.get("touch") is not None:
         out.append(f"• لمس خط سوم بولینگر ۲ دقیقه: {server_hm(i['touch'])}")
     if i.get("cross") is not None and i.get("cross") != i.get("signal"):

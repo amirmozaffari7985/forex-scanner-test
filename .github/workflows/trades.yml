@@ -1,0 +1,86 @@
+name: Trades list
+
+# Manual run: Actions tab -> "Trades list" -> Run workflow
+# Lists every trade on one line (date, MT5 time, symbol, side, risk, best move, result)
+# and then the totals. Tick a box to switch an M2 scenario on (see scenarios.py).
+on:
+  workflow_dispatch:
+    inputs:
+      from:
+        description: "First day, e.g. 2026-09-01"
+        required: true
+        default: "2026-09-01"
+      to:
+        description: "Last day, e.g. 2026-12-08"
+        required: true
+        default: "2026-12-08"
+      momentum:
+        description: "Scenario: momentum filter (big body, closes near the extreme)"
+        type: boolean
+        default: false
+      show_losses:
+        description: "Show only: losses (failed trades)"
+        type: boolean
+        default: false
+      show_neutral:
+        description: "Show only: neutral trades (went risk-free and came back)"
+        type: boolean
+        default: false
+      show_profits:
+        description: "Show only: profitable trades (useful and excellent)"
+        type: boolean
+        default: false
+      symbols:
+        description: "Optional: only these, e.g. EURUSD,XAUUSD (empty = all five)"
+        required: false
+        default: ""
+
+jobs:
+  trades:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Cache downloaded candles
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: data
+          key: candles-${{ github.event.inputs.from }}-${{ github.event.inputs.to }}
+      - name: Download 1-minute candles
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p data && cd data
+          for s in eurusd usdchf usdcad eurjpy xauusd; do
+            ok=0
+            for try in 1 2 3; do
+              if npx --yes dukascopy-node -i $s -from ${{ github.event.inputs.from }} -to ${{ github.event.inputs.to }} -t m1 -f csv; then ok=1; break; fi
+              echo "retry $s ($try)"; sleep 20
+            done
+            [ $ok = 1 ] || echo "FAILED: $s"
+          done
+          find . -name "*.csv" | head -20
+      - name: List the trades
+        env:
+          TG_TOKEN: ${{ secrets.TG_TOKEN }}
+          TG_CHAT: ${{ secrets.TG_CHAT }}
+          DATA_DIR: data
+          SW_FROM: ${{ github.event.inputs.from }}
+          SW_TO: ${{ github.event.inputs.to }}
+          SW_SYMBOLS: ${{ github.event.inputs.symbols }}
+          SHOW_FLAGS: ${{ format('{0},{1},{2}', github.event.inputs.show_losses, github.event.inputs.show_neutral, github.event.inputs.show_profits) }}
+          SC_ON: ${{ github.event.inputs.momentum == 'true' && 'momentum' || '' }}
+        run: python -u trades.py
+      - name: Save the result file
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: trades-result
+          path: trades_result.txt
+          if-no-files-found: ignore

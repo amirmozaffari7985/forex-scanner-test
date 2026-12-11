@@ -2,7 +2,7 @@ name: Trades list
 
 # Manual run: Actions tab -> "Trades list" -> Run workflow
 # Lists every trade on one line (date, MT5 time, symbol, side, risk, best move, result)
-# and then the totals. Tick a box to switch an M2 scenario on (see scenarios.py).
+# and then the totals. The tick boxes choose which results to show (losses / neutral / profits).
 on:
   workflow_dispatch:
     inputs:
@@ -14,10 +14,6 @@ on:
         description: "Last day, e.g. 2026-12-08"
         required: true
         default: "2026-12-08"
-      momentum:
-        description: "Scenario: momentum filter (big body, closes near the extreme)"
-        type: boolean
-        default: false
       show_losses:
         description: "Show only: losses (failed trades)"
         type: boolean
@@ -28,6 +24,10 @@ on:
         default: false
       show_profits:
         description: "Show only: profitable trades (useful and excellent)"
+        type: boolean
+        default: false
+      features:
+        description: "Add a table of numbers for each trade (for analysis)"
         type: boolean
         default: false
       symbols:
@@ -74,8 +74,8 @@ jobs:
           SW_FROM: ${{ github.event.inputs.from }}
           SW_TO: ${{ github.event.inputs.to }}
           SW_SYMBOLS: ${{ github.event.inputs.symbols }}
+          FEATURES: ${{ github.event.inputs.features }}
           SHOW_FLAGS: ${{ format('{0},{1},{2}', github.event.inputs.show_losses, github.event.inputs.show_neutral, github.event.inputs.show_profits) }}
-          SC_ON: ${{ github.event.inputs.momentum == 'true' && 'momentum' || '' }}
         run: python -u trades.py
       - name: Save the result file
         if: always()

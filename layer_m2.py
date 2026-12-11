@@ -19,7 +19,9 @@ Rules (peaks are counted from the opening of the M15 break candle on):
   5. STOP: behind the highest high (SELL) between the armed peak and the entry candle and behind the armed
      range, plus stop_buffer_atr x ATR; never closer than min_risk_atr x ATR from the entry
      (and the signal is skipped when the risk is more than max_risk_atr x ATR, 0 = no limit).
-  6. CANCEL: made by the M15 layer (a close beyond the broken M15 zone); the engine then goes back to M15.
+  6. FILTERS (from the backtest analysis): no signal when the entry is more than max_wait_min minutes after the
+     M15 break, or when peak 2 is more than max_lower_atr x ATR beyond peak 1. Set them to 0 to switch off.
+  7. CANCEL: made by the M15 layer (a close beyond the broken M15 zone); the engine then goes back to M15.
 
 To change this layer: replace this file only. Keep the names CONFIG, config, WARMUP_SECONDS, prepare, Setup.
 Older versions: layer_m2_50line.py, layer_m2_bollinger.py, layer_m2_pullback_atr.py.
@@ -37,6 +39,10 @@ CONFIG = {
     "stop_buffer_atr": 0.3,      # extra room behind the stop reference, x ATR
     "min_risk_atr": 1.0,         # the stop is never closer than this to the entry, x ATR
     "max_risk_atr": 0.0,         # skip the signal when the risk is bigger than this x ATR (0 = off)
+    "max_wait_min": 50.0,        # FILTER: skip the signal when the entry candle opens more than this many minutes
+                                 # after the M15 break closed (late entries lose; 0 = off)
+    "max_lower_atr": 2.0,        # FILTER: skip the signal when the armed peak is lower than the previous peak by
+                                 # more than this x ATR (an already stretched move; 0 = off)
 }
 
 WARMUP_SECONDS = 90 * 60   # 1-minute history needed before the M15 break (MFI and ATR warm-up)
@@ -205,6 +211,10 @@ class Setup:
             feat["gap"] = (a["t"] - self.prev["t"]) / 60.0
             feat["lower"] = (self.prev["far"] - a["far"]) / atr if sell else (a["far"] - self.prev["far"]) / atr
             feat["p1"] = (self.prev["t"] - self.break_open) / 60.0
+        if cfg["max_wait_min"] and feat["wait"] > cfg["max_wait_min"]:
+            return None
+        if cfg["max_lower_atr"] and feat.get("lower", 0.0) > cfg["max_lower_atr"]:
+            return None
         info = {"feat": feat, "mfi_peak": a["t"], "mfi_peak_rng": (a["lo"], a["hi"]), "signal": c.t}
         if self.prev is not None:
             info["mfi_peak1"] = self.prev["t"]

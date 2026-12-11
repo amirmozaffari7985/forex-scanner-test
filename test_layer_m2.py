@@ -16,6 +16,8 @@ def mk(prices, base=1000, w=0.2):
 
 def run(m2, direction, break_idx=4, **cfg):
     cfg.setdefault("atr_period", 3)
+    cfg.setdefault("max_wait_min", 0)       # the filters have their own tests below
+    cfg.setdefault("max_lower_atr", 0)
     ctx = L.prepare(m2, cfg)
     st = L.Setup(ctx, direction, 1000, 1000 + 120 * break_idx)
     events, sig = [], None
@@ -86,6 +88,24 @@ class Peaks(unittest.TestCase):
     def test_max_risk_skips_signal(self):
         ev, sig = run(mk(WEAK), "SELL", min_risk_atr=5.0, max_risk_atr=1.0)
         self.assertIsNone(sig)
+
+    def test_wait_filter_skips_late_entries(self):
+        ev, sig = run(mk(WEAK), "SELL", max_wait_min=60)      # the entry is 30 minutes after the break
+        self.assertIsNotNone(sig)
+        ev, sig = run(mk(WEAK), "SELL", max_wait_min=20)
+        self.assertIsNone(sig)
+
+    def test_lower_filter_skips_stretched_moves(self):
+        ev, sig = run(mk(WEAK), "SELL")
+        lower = sig[1]["info"]["feat"]["lower"]
+        ev, sig = run(mk(WEAK), "SELL", max_lower_atr=lower + 0.5)
+        self.assertIsNotNone(sig)
+        ev, sig = run(mk(WEAK), "SELL", max_lower_atr=lower - 0.5)
+        self.assertIsNone(sig)
+
+    def test_default_filters_are_on(self):
+        self.assertEqual(L.config()["max_wait_min"], 50.0)
+        self.assertEqual(L.config()["max_lower_atr"], 2.0)
 
     def test_unknown_setting_is_refused(self):
         with self.assertRaises(ValueError):

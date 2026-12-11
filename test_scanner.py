@@ -163,7 +163,7 @@ class ReportTests(unittest.TestCase):
 
     def test_neutral_after_one_r_then_back_to_entry(self):
         j = self.J("BUY", 1.1000, 1.0990, [(1.1, 1.1012, 1.0995, 1.1010), (1.1010, 1.1011, 1.0999, 1.1000), (1.1, 1.1100, 1.1, 1.11)])
-        self.assertEqual((j["cls"], j["trade"], j["realized_r"]), ("NEUTRAL", "BE", 0.5))
+        self.assertEqual((j["cls"], j["trade"], j["realized_r"]), ("NEUTRAL", "BE", 0.0))
 
     def test_useful_two_r_and_tp_three_r(self):
         j = self.J("SELL", 1.1000, 1.1010, [(1.1, 1.1001, 1.0979, 1.0980), (1.098, 1.0985, 1.0968, 1.0970)])

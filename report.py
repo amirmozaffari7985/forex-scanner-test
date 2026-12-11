@@ -17,7 +17,7 @@ import time as _time
 
 import engine as S
 
-BE_R = 0.5   # after 1R the stop moves to the entry plus this many R (0 = exactly the entry)
+BE_R = 0.0   # after 1R the stop moves to the entry plus this many R (0 = exactly the entry)
 TP_R = 3.0
 
 
@@ -77,7 +77,7 @@ def judge(sig, m1: List[S.Candle], end: int, pip: float) -> dict:
 
 
 NAMES = {"FAIL": "شکست ❌", "NEUTRAL": "خنثی ⚪", "USEFUL": "مفید ✅", "EXCELLENT": "عالی 🌟", "OPEN": "نامشخص ⏳"}
-TRADE = {"SL": "حد ضرر خورد", "BE": "ریسک‌فری شد و روی حد ریسک‌فری بسته شد", "TP": "به هدف ۳ برابر رسید",
+TRADE = {"SL": "حد ضرر خورد", "BE": "ریسک‌فری شد و به نقطه ورود برگشت", "TP": "به هدف ۳ برابر رسید",
          "OPEN": "تا پایان روز باز ماند"}
 
 

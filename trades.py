@@ -129,6 +129,17 @@ def main():
                     + (f" از کل {all_count}" if want else "") + f" (خرید {buys} | فروش {len(rows) - buys})"]
     out += [f"{R.NAMES[k]}: {v}" for k, v in cnt.items() if k != "OPEN" or v]
     out.append(f"مجموع نتیجه با هدف ۳R و ریسک‌فری: {total:+.1f}R")
+    if os.environ.get("FEATURES", "").lower() == "true":
+        cols = ["risk", "zone", "wave", "gap", "lower", "ret", "over", "wait", "p1"]
+        out += ["", "═══ جدول ویژگی‌ها (برای تحلیل) ═══", "نماد,جهت,ساعت,نتیجه,mfe,R," + ",".join(cols)]
+        for _, _, n, sig, j in rows:
+            f = (sig.info or {}).get("feat")
+            if not f:
+                continue
+            t0 = (sig.info or {}).get("signal", sig.time)
+            vals = ",".join("" if f.get(k) is None else f"{f[k]:.2f}" for k in cols)
+            out.append(f"{n},{sig.direction[0]},{R.server_hm(t0)[:2]},{j['cls'][0]},{j['mfe_r']:.1f},"
+                       f"{j['realized_r']:.1f},{vals}")
     text = "\n".join(out)
     print(text)
     with open("trades_result.txt", "w", encoding="utf-8") as f:

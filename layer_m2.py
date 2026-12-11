@@ -92,6 +92,7 @@ class Setup:
         self.ctx = ctx
         self.direction = direction
         self.break_open, self.break_close = break_open, break_close
+        self.zone = zone
         self.next = None          # next candle index to read (the candles inside the M15 break are replayed once)
         self.run: List[int] = []  # candle indexes of the stay on 0/100 that is going on
         self.ref = None           # reference peak
@@ -190,7 +191,21 @@ class Setup:
         risk = abs(stop - c.c)
         if cfg["max_risk_atr"] and risk > cfg["max_risk_atr"] * atr:
             return None
-        info = {"mfi_peak": a["t"], "mfi_peak_rng": (a["lo"], a["hi"]), "signal": c.t}
+        feat = {"risk": risk / atr, "wait": (c.t - self.break_close) / 60.0,
+                "ret": 0.0, "over": 0.0}
+        if sell:
+            feat["over"] = (a["lo"] - c.c) / atr
+        else:
+            feat["over"] = (c.c - a["hi"]) / atr
+        feat["ret"] = (ref - a["far"]) / atr if sell else (a["far"] - ref) / atr
+        if self.zone:
+            feat["zone"] = (self.zone[1] - self.zone[0]) / atr
+            feat["wave"] = (self.zone[0] - a["far"]) / atr if sell else (a["far"] - self.zone[1]) / atr
+        if self.prev is not None:
+            feat["gap"] = (a["t"] - self.prev["t"]) / 60.0
+            feat["lower"] = (self.prev["far"] - a["far"]) / atr if sell else (a["far"] - self.prev["far"]) / atr
+            feat["p1"] = (self.prev["t"] - self.break_open) / 60.0
+        info = {"feat": feat, "mfi_peak": a["t"], "mfi_peak_rng": (a["lo"], a["hi"]), "signal": c.t}
         if self.prev is not None:
             info["mfi_peak1"] = self.prev["t"]
             info["mfi_peak1_rng"] = (self.prev["lo"], self.prev["hi"])

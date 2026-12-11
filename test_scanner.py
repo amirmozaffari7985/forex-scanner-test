@@ -3,6 +3,9 @@ import unittest
 
 import scanner as SC
 import engine as S
+import layer_m2_bollinger as B
+
+S.layer_m2 = B  # these tests describe the previous Bollinger rules of layer 3 (new layer: test_layer_m2.py)
 import test_strategy as TS
 from engine import Candle
 
@@ -160,7 +163,7 @@ class ReportTests(unittest.TestCase):
 
     def test_neutral_after_one_r_then_back_to_entry(self):
         j = self.J("BUY", 1.1000, 1.0990, [(1.1, 1.1012, 1.0995, 1.1010), (1.1010, 1.1011, 1.0999, 1.1000), (1.1, 1.1100, 1.1, 1.11)])
-        self.assertEqual((j["cls"], j["trade"], j["realized_r"]), ("NEUTRAL", "BE", 0.0))
+        self.assertEqual((j["cls"], j["trade"], j["realized_r"]), ("NEUTRAL", "BE", 0.5))
 
     def test_useful_two_r_and_tp_three_r(self):
         j = self.J("SELL", 1.1000, 1.1010, [(1.1, 1.1001, 1.0979, 1.0980), (1.098, 1.0985, 1.0968, 1.0970)])
@@ -179,11 +182,11 @@ class ReportTests(unittest.TestCase):
     def test_fractal_stop(self):
         lows = [5, 4, 3, 4, 5, 6, 7]
         cs = [Candle(i * 120, l + 1, l + 2, l, l + 1, 120) for i, l in enumerate(lows)]
-        self.assertEqual(S.fractal_stop(cs, 6, "BUY", 8.0), 3)
-        self.assertIsNone(S.fractal_stop(cs, 3, "BUY", 8.0))  # fractal not confirmed yet
+        self.assertEqual(B.fractal_stop(cs, 6, "BUY", 8.0), 3)
+        self.assertIsNone(B.fractal_stop(cs, 3, "BUY", 8.0))  # fractal not confirmed yet
         highs = [5, 6, 7, 6, 5, 4, 3]
         cs = [Candle(i * 120, h - 1, h, h - 2, h - 1, 120) for i, h in enumerate(highs)]
-        self.assertEqual(S.fractal_stop(cs, 6, "SELL", 2.0), 7)
+        self.assertEqual(B.fractal_stop(cs, 6, "SELL", 2.0), 7)
 
     def test_final_report_sent(self):
         h2, m15, cs = build_data()

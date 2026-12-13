@@ -131,12 +131,73 @@ class ScannerSimulation(unittest.TestCase):
         self.assertIn("5", end_msgs[0])
 
 
+class StatusAndCredits(unittest.TestCase):
+    def run_day(self, shift_len):
+        h2, m15, cs = build_data()
+        start = TS.T0 + 2.5 * 3600
+        end = start + 4 * 3600
+        clock = FakeClock(start)
+        api = FakeAPI(clock, h2, m15, cs)
+        tg = FakeTG()
+        sc = SC.Scanner(api, tg, clock, int(start), int(end), int(end))
+        sc.run()
+        return sc, api, tg
+
+    def test_status_message_before_the_end(self):
+        sc, api, tg = self.run_day(4 * 3600)
+        st = [m for m in tg.msgs if m.startswith("📋")]
+        self.assertEqual(len(st), 1, tg.msgs)
+        self.assertIn("EURUSD", st[0])
+        self.assertIn("باز", st[0])
+        # the status comes before the final report
+        self.assertLess(tg.msgs.index(st[0]), max(i for i, m in enumerate(tg.msgs) if m.startswith("📊")))
+
+    def test_status_text_cases(self):
+        import report as R
+        sig = S.Signal("SELL", 1000, 0, 1.1000, 1.1010)
+        base = {"risk_pips": 10, "candles": 5, "mfe_r": 0.0, "end_r": 0.0, "realized_r": 0.0}
+        self.assertIn("حد ضرر خورد", R.status_text("X", sig, {**base, "cls": "FAIL", "trade": "SL", "realized_r": -1.0}))
+        self.assertIn("به هدف ۳R", R.status_text("X", sig, {**base, "cls": "USEFUL", "trade": "TP", "realized_r": 3.0}))
+        self.assertIn("برگشت", R.status_text("X", sig, {**base, "cls": "NEUTRAL", "trade": "BE", "mfe_r": 1.4}))
+        self.assertIn("الان در سود", R.status_text("X", sig, {**base, "cls": "OPEN", "trade": "OPEN", "end_r": 0.4}))
+        self.assertIn("الان در ضرر", R.status_text("X", sig, {**base, "cls": "OPEN", "trade": "OPEN", "end_r": -0.4}))
+        self.assertIn("حد ضرر روی ورود", R.status_text("X", sig, {**base, "cls": "NEUTRAL", "trade": "OPEN", "mfe_r": 1.5, "end_r": 1.2}))
+
+    def test_credits_reserve_keeps_the_final_report(self):
+        h2, m15, cs = build_data()
+        start = TS.T0 + 2.5 * 3600
+        end = start + 4 * 3600
+        clock = FakeClock(start)
+        api = FakeAPI(clock, h2, m15, cs)
+        api.credits = SC.DAILY_LIMIT - SC.CREDIT_RESERVE - 3   # almost at the reserve already
+        tg = FakeTG()
+        SC.Scanner(api, tg, clock, int(start), int(end), int(end)).run()
+        self.assertTrue(any("رو به پایان" in m for m in tg.msgs), tg.msgs)
+        self.assertTrue(any(m.startswith("📊") for m in tg.msgs))
+        self.assertLessEqual(api.credits, SC.DAILY_LIMIT)
+
+    def test_credits_are_carried_to_the_next_shift(self):
+        calls = []
+        orig = SC.github_api
+        SC.github_api = lambda path, method="GET", body=None: calls.append(body)
+        try:
+            h2, m15, cs = build_data()
+            start = TS.T0 + 2.5 * 3600
+            clock = FakeClock(start)
+            api = FakeAPI(clock, h2, m15, cs)
+            api.credits = 100
+            SC.Scanner(api, FakeTG(), clock, int(start), int(start + 10 * 3600), int(start + 600)).run()
+        finally:
+            SC.github_api = orig
+        self.assertTrue(calls and int(calls[0]["inputs"]["credits"]) >= 100)
+
+
 class TimeWindow(unittest.TestCase):
     def test_tehran_window(self):
         now = TS.ts(2026, 12, 7, 5, 0)  # Monday 08:30 Tehran
         s, e = SC.tehran_day_bounds(now)
         self.assertEqual(SC.tehran_hm(s), "08:00")
-        self.assertEqual(SC.tehran_hm(e), "18:00")
+        self.assertEqual(SC.tehran_hm(e), "21:30")
         self.assertEqual(SC.tehran_weekday(now), 0)
         self.assertEqual(SC.tehran_weekday(TS.ts(2026, 12, 12, 12)), 5)  # Saturday
 
@@ -200,7 +261,47 @@ class ReportTests(unittest.TestCase):
         rep = [m for m in tg.msgs if m.startswith("📊")]
         self.assertTrue(rep, tg.msgs)
         self.assertIn("EURUSD", rep[0])
-        self.assertIn("جمع‌بندی: 5 سیگنال", rep[0])
+        self.assertIn("(H2) - ↘️", rep[0])
+        self.assertIn("(M15) -", rep[0])
+        self.assertIn("(M2) -", rep[0])
+        self.assertIn("کل معامله‌ها: 5", rep[0])
+        self.assertIn("2026/12/07" + "-" * 50, rep[0])
+        self.assertNotIn("ارزیابی:", rep[0])
+
+
+class LongTermLabel(unittest.TestCase):
+    def test_alert_and_report_show_the_label_for_h4_aligned_trades(self):
+        import layer_h4
+        orig = layer_h4.potential
+        layer_h4.potential = lambda ctx, d, e, t: True
+        try:
+            h2, m15, cs = build_data()
+            start = TS.T0 + 2.5 * 3600
+            end = start + 4 * 3600
+            clock = FakeClock(start)
+            tg = FakeTG()
+            SC.Scanner(FakeAPI(clock, h2, m15, cs), tg, clock, int(start), int(end), int(end)).run()
+        finally:
+            layer_h4.potential = orig
+        alert = [m for m in tg.msgs if "ستاپ خرید" in m or "ستاپ فروش" in m][0]
+        self.assertIn("EURUSD (پتانسیل بلندمدت)", alert)
+        rep = [m for m in tg.msgs if m.startswith("📊")][0]
+        self.assertIn("EURUSD (پتانسیل بلندمدت)", rep)
+
+    def test_no_label_when_the_trade_goes_against_h4(self):
+        import layer_h4
+        orig = layer_h4.potential
+        layer_h4.potential = lambda ctx, d, e, t: False
+        try:
+            h2, m15, cs = build_data()
+            start = TS.T0 + 2.5 * 3600
+            clock = FakeClock(start)
+            tg = FakeTG()
+            SC.Scanner(FakeAPI(clock, h2, m15, cs), tg, clock, int(start), int(start + 4 * 3600),
+                       int(start + 4 * 3600)).run()
+        finally:
+            layer_h4.potential = orig
+        self.assertFalse(any("پتانسیل بلندمدت" in m for m in tg.msgs))
 
 
 class DetailsAndBacktest(unittest.TestCase):
@@ -212,8 +313,9 @@ class DetailsAndBacktest(unittest.TestCase):
         SC.Scanner(FakeAPI(clock, h2, m15, cs), tg, clock, int(start), int(start + 10 * 3600),
                    int(start + 3 * 3600)).run()
         alert = [m for m in tg.msgs if "ستاپ خرید" in m][0]
-        for part in ("ساعت متاتریدر", "دو ساعته:", "دندانه ۱۵ دقیقه:", "لمس خط سوم", "کندل ورود:"):
+        for part in ("(H2) - ↘️ 00:00", "(M15) - 10:00", "(M2) -", "(ورود) -"):
             self.assertIn(part, alert)
+        self.assertNotIn("🔎", alert)
         for part in ("ناحیه سبز", "استوکاستیک", "ستاپ قبلی"):
             self.assertNotIn(part, alert)
 

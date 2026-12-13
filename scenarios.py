@@ -22,22 +22,21 @@ SUITE = [
     ("فعلی (پایه)", {}, {}),
     # --- fewer stop-outs by noise: a stop farther from the entry ---
     ("حد ضرر حداقل ۱٫۵ نوسان", {"m2": {"min_risk_atr": 1.5}}, {}),
-    ("حد ضرر حداقل ۲ نوسان", {"m2": {"min_risk_atr": 2.0}}, {}),
-    ("فاصله پشت قله ۰٫۶ نوسان", {"m2": {"stop_buffer_atr": 0.6}}, {}),
     # --- setups that are dropped / cancelled less easily ---
     ("اصلاح فقط با بسته‌شدن کندل به قله قبلی برسد", {"m2": {"reach_mode": "close"}}, {}),
     ("لغو M15 با دو بسته‌شدن پشت سر هم", {"m15": {"cancel_closes": 2}}, {}),
     # --- entry quality filters ---
-    ("حداکثر انتظار ۴۰ دقیقه", {"m2": {"max_wait_min": 40.0}}, {}),
-    ("قله دوم حداکثر ۱٫۵ نوسان پایین‌تر", {"m2": {"max_lower_atr": 1.5}}, {}),
     # --- trade management: close the slow ones early / risk-free earlier ---
-    ("بستن بعد از ۲۰ دقیقه اگر کمتر از ۰٫۳R رفته", {}, {"time_min": 20, "time_need": 0.3}),
-    ("بستن بعد از ۳۰ دقیقه اگر کمتر از ۰٫۳R رفته", {}, {"time_min": 30, "time_need": 0.3}),
     ("ریسک‌فری در ۰٫۷R", {}, {"be_trigger": 0.7}),
-    ("حد ضرر در ۰٫۸ ریسک", {}, {"stop_frac": 0.8}),
-    # --- combinations ---
-    ("حد ضرر ۱٫۵ نوسان + بستن ۳۰ دقیقه/۰٫۳R", {"m2": {"min_risk_atr": 1.5}}, {"time_min": 30, "time_need": 0.3}),
-    ("حد ضرر ۱٫۵ نوسان + ریسک‌فری ۰٫۷R", {"m2": {"min_risk_atr": 1.5}}, {"be_trigger": 0.7}),
+    # --- combinations (round 2: built from what worked in round 1) ---
+    ("اصلاح با بسته‌شدن + حد ضرر ۱٫۵ نوسان", {"m2": {"reach_mode": "close", "min_risk_atr": 1.5}}, {}),
+    ("اصلاح با بسته‌شدن + لغو M15 با دو بسته‌شدن", {"m2": {"reach_mode": "close"}, "m15": {"cancel_closes": 2}}, {}),
+    ("هر سه: بسته‌شدن + لغو دوتایی + حد ضرر ۱٫۵", {"m2": {"reach_mode": "close", "min_risk_atr": 1.5}, "m15": {"cancel_closes": 2}}, {}),
+    ("اصلاح با بسته‌شدن + ریسک‌فری ۰٫۷R", {"m2": {"reach_mode": "close"}}, {"be_trigger": 0.7}),
+    ("هر سه + ریسک‌فری ۰٫۷R", {"m2": {"reach_mode": "close", "min_risk_atr": 1.5}, "m15": {"cancel_closes": 2}}, {"be_trigger": 0.7}),
+    ("ریسک‌فری ۰٫۶R", {}, {"be_trigger": 0.6}),
+    ("ریسک‌فری ۰٫۸R", {}, {"be_trigger": 0.8}),
+    ("اصلاح با بسته‌شدن + ریسک‌فری ۰٫۸R", {"m2": {"reach_mode": "close"}}, {"be_trigger": 0.8}),
 ]
 
 

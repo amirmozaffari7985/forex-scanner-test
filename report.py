@@ -16,6 +16,7 @@ from typing import List
 import time as _time
 
 import engine as S
+import layer_h4
 
 BE_R = 0.0   # after 1R the stop moves to the entry plus this many R (0 = exactly the entry)
 TP_R = 3.0
@@ -146,6 +147,13 @@ def candle_lines(sig) -> List[str]:
     return lines
 
 
+def name_with_label(name, sig) -> str:
+    """The symbol, with "(پتانسیل بلندمدت)" beside it when the trade goes with the H4 SAR."""
+    if (sig.info or {}).get("long_term") is True:
+        return f"{name} {layer_h4.CONFIG['label']}"
+    return name
+
+
 def trade_block(name, sig, j) -> str:
     """One trade block in the trader's format (used by the backtest list and the daily report)."""
     info = sig.info or {}
@@ -154,7 +162,7 @@ def trade_block(name, sig, j) -> str:
     mark = MARKS[j["cls"]]
     if j["cls"] == "EXCELLENT" and j["mfe_r"] >= 6.0:   # an even bigger move: three ticks
         mark = "✅✅✅"
-    head = f"{server_hm(t)} - {name} - {direction} - {mark} {_r(round(j['realized_r'], 1))}"
+    head = f"{server_hm(t)} - {name_with_label(name, sig)} - {direction} - {mark} {_r(round(j['realized_r'], 1))}"
     return "\n".join([head] + candle_lines(sig))
 
 
@@ -196,7 +204,7 @@ def status_text(name, sig, j) -> str:
     """One short line: how a signal of the day is doing right now."""
     t = (sig.info or {}).get("signal", sig.time)
     d = "BUY↗️" if sig.direction == "BUY" else "SELL↘️"
-    head = f"{server_hm(t)} - {name} - {d} - "
+    head = f"{server_hm(t)} - {name_with_label(name, sig)} - {d} - "
     tr = j["trade"]
     if tr == "SL":
         return head + "❌ حد ضرر خورد (-1R)"
@@ -227,6 +235,11 @@ def format_status(items, label: str) -> List[str]:
 def _hm(epoch):
     t = _time.gmtime(epoch)
     return f"{t.tm_hour:02d}:{t.tm_min:02d}"
+
+
+def server_day(epoch):
+    d = _time.gmtime(epoch + S.sofia_offset(epoch))
+    return f"{d.tm_mon:02d}-{d.tm_mday:02d}"
 
 
 def server_hm(t):

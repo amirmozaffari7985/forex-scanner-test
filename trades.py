@@ -19,6 +19,7 @@ import time
 import report as R
 import scanner as SC
 import scenarios as SCN
+import layer_h4 as H4
 import engine as S
 import sweep as W
 
@@ -55,6 +56,8 @@ def collect(data, days, kwargs):
             if len(m1) < 200 or not h1 or not m15:
                 continue
             res = S.run_engine(S.build_h2(h1), m15, S.build_m2(m1), ds, **kwargs)
+            if n in H4CTX:
+                H4.annotate(H4CTX[n], res.signals)
             if n == os.environ.get("DEBUG_SYMBOL", "").strip().upper():
                 import layer_m15 as L15
                 cx = L15.prepare(m15)
@@ -67,10 +70,87 @@ def collect(data, days, kwargs):
     return rows, lab, debug
 
 
+H4CTX = {}   # symbol -> layer_h4 context built from ALL the 1-hour data (the SAR levels never look ahead)
+
+H4_VARIANTS = [
+    ("پایه: پایدار ۳R، کف ۲R", {}),
+    ("پایدار ۲R، کف ۱R", {"stable_r": 2.0, "floor_r": 1.0}),
+    ("پایدار ۳R، کف ۱٫۵R", {"floor_r": 1.5}),
+    ("پایدار ۴R، کف ۳R", {"stable_r": 4.0, "floor_r": 3.0}),
+    ("SAR کندتر (۰٫۰۱ / ۰٫۱)", {"sar_step": 0.01, "sar_max": 0.1}),
+    ("SAR تندتر (۰٫۰۳ / ۰٫۳)", {"sar_step": 0.03, "sar_max": 0.3}),
+]
+
+
+def _stats(xs):
+    if not xs:
+        return "0"
+    loss = sum(1 for x in xs if x <= -0.5)
+    return f"{len(xs)} | {sum(xs):+.1f} | {sum(xs) / len(xs):+.2f} | {loss} ({100 * loss // len(xs)}٪)"
+
+
+def h4_tables(data, days):
+    """The H4 layer: how many trades go with the H4 SAR, and what happens if they are let to fly."""
+    out = ["", "═══ لایه H4: پارابولیک SAR (گام ۰٫۰۲، سقف ۰٫۲) ═══"]
+    _, lab, _ = collect(data, days, {})
+    lab.sort(key=lambda x: x[1].time)
+    base = [R.simulate(g, m1, end, R.pip_size(n)) for n, g, m1, end in lab]
+    out.append("گروه | معامله | جمع R | میانگین | ضرر")
+    for label, want in (("هم‌جهت با H4 (پتانسیل بلندمدت)", True), ("خلاف جهت H4", False), ("بدون داده H4", None)):
+        xs = [x for (n, g, m1, end), x in zip(lab, base) if g.info.get("long_term") is want]
+        if xs:
+            out.append(f"{label} | {_stats(xs)}")
+    out += ["", "اگر معامله‌های هم‌جهت با H4 بعد از «پایداری» بدون هدف بمانند (فقط همین معامله‌ها عوض می‌شوند):",
+            "سناریو | هم‌جهت | رسیده به پایداری | ≥۵R | ≥۱۰R | ≥۲۰R | جمع R پایه | جمع R با H4 | "
+            "با نیمی از معامله در ۳R | تفاوت نیمه اول | تفاوت نیمه دوم | میانگین روز | بیشترین روز"]
+    detail = []
+    for name, ov in H4_VARIANTS:
+        ctxs = {n: H4.prepare(d["h1"], ov) for n, d in data.items()}
+        half = len(lab) // 2
+        stable = n5 = n10 = n20 = 0
+        b_tot = v_tot = split_tot = 0.0
+        d1 = d2 = 0.0
+        days_held, cnt = [], 0
+        rows = []
+        for idx, ((n, g, m1, end), b) in enumerate(zip(lab, base)):
+            if H4.potential(ctxs[n], g.direction, g.entry, g.time) is not True:
+                continue
+            cnt += 1
+            res = H4.simulate(ctxs[n], g, data[n]["m1"], data[n]["t_m1"], end)
+            b_tot += b
+            v_tot += res["r"]
+            sr = ctxs[n].cfg["stable_r"]
+            split_tot += (0.5 * sr + 0.5 * res["r"]) if res["stable"] else res["r"]
+            if idx < half:
+                d1 += res["r"] - b
+            else:
+                d2 += res["r"] - b
+            if res["stable"]:
+                stable += 1
+                n5 += res["mfe"] >= 5
+                n10 += res["mfe"] >= 10
+                n20 += res["mfe"] >= 20
+                days_held.append(res["days"])
+                rows.append((g.time, n, g, b, res))
+        avg_d = sum(days_held) / len(days_held) if days_held else 0.0
+        out.append(f"{name} | {cnt} | {stable} | {n5} | {n10} | {n20} | {b_tot:+.1f} | {v_tot:+.1f} | "
+                   f"{split_tot:+.1f} | {d1:+.1f} | {d2:+.1f} | {avg_d:.1f} | {max(days_held, default=0.0):.1f}")
+        if not ov:
+            detail = rows
+    out += ["", "═══ معامله‌های بلندمدت (حالت پایه): آن‌هایی که به پایداری رسیدند ═══",
+            "ساعت‌ها به وقت متاتریدر. R پایه = با هدف ۳R، R با H4 = بدون هدف."]
+    for tm, n, g, b, res in detail:
+        d = "BUY↗️" if g.direction == "BUY" else "SELL↘️"
+        why = {"floor": "کف +۲R", "sar": "برخورد SAR", "end_of_data": "پایان داده"}.get(res["reason"], res["reason"])
+        out.append(f"{R.server_hm(tm)} ({R.server_day(tm)}) - {n} - {d} - پایه {b:+.1f}R | با H4 {res['r']:+.1f}R | "
+                   f"بیشترین {res['mfe']:.1f}R | {res['days']:.1f} روز | خروج: {why}")
+    return out
+
+
 def compare_table(data, days):
     """One run per prepared scenario (scenarios.SUITE) -> a comparison table."""
     out = ["", "═══ مقایسه سناریوهای ضرر (همه معامله‌ها، همین بازه) ═══",
-           "سناریو | معامله | جمع R | میانگین | نیمه اول | نیمه دوم | افت | ضرر | صفر | سود کوچک | سود",
+           "سناریو | معامله | جمع R | میانگین | نیمه اول | نیمه دوم | افت | ضرر | صفر | سود کوچک | سود | به تفکیک نماد",
            "(فقط سناریویی که در هر دو نیمه از «فعلی» بهتر باشد قابل اعتماد است)"]
     for name, cfg, mg in SCN.SUITE:
         kw = {"h2_cfg": cfg.get("h2", {}), "m15_cfg": cfg.get("m15", {}), "m2_cfg": cfg.get("m2", {})}
@@ -93,9 +173,13 @@ def compare_table(data, days):
         loss = sum(1 for x in rs if x <= -0.5)
         zero = sum(1 for x in rs if abs(x) < 0.15)
         win = sum(1 for x in rs if x >= 0.5)
+        per = {}
+        for (n, _, _, _), x in zip(lab, rs):
+            per[n] = per.get(n, 0.0) + x
+        sym = " ".join(f"{k[:6]} {v:+.0f}" for k, v in sorted(per.items()))
         out.append(f"{name} | {len(rs)} | {sum(rs):+.1f} | {sum(rs) / len(rs):+.2f} | {sum(rs[:half]):+.1f} | "
                    f"{sum(rs[half:]):+.1f} | {dd:.1f} | {loss} ({100 * loss // len(rs)}٪) | {zero} | "
-                   f"{len(rs) - loss - zero - win} | {win}")
+                   f"{len(rs) - loss - zero - win} | {win} | {sym}")
     return out
 
 
@@ -122,6 +206,8 @@ def main():
         S.layer_m2 = layer_m2_tops
         desc = "لایه ۲ دقیقه: سقف‌های اصلاح (MFI روی ۱۰۰ برای فروش) - آزمایشی"
     W._DATA.update(data)
+    for n, d in data.items():
+        H4CTX[n] = H4.prepare(d["h1"])
 
     rows, lab, debug = collect(data, days, kwargs)
     rows.sort(key=lambda r: r[1])
@@ -169,6 +255,7 @@ def main():
             out.append(f"{name} | {sum(rs):+.1f} | {sum(rs) / len(rs):+.2f} | {loss} ({100 * loss // len(rs)}٪) | {zero} | {small} | {win}")
     if os.environ.get("COMPARE", "").lower() == "true":
         out += compare_table(data, days)
+        out += h4_tables(data, days)
     if debug:
         out += ["", "═══ گزارش تشخیصی " + os.environ["DEBUG_SYMBOL"].upper() + " (ساعت متاتریدر، لحظه بسته شدن کندل) ═══"]
         for label, log, tab in debug:

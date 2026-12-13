@@ -24,6 +24,7 @@ import urllib.parse
 import urllib.request
 
 import report as R
+import layer_h4 as H4
 import engine as S
 from engine import Candle
 
@@ -47,7 +48,7 @@ M1_GAP_IDLE = 4 * 60      # 1-minute data is read this often while no 2-minute r
 M1_GAP_ARMED = 2 * 60     # ... and this often once a range is armed (an entry can come on the next candle)
 STATUS_BEFORE_END = 30 * 60   # the "how are the signals doing" message goes out this long before the end
 M15_HISTORY = 120
-H1_HISTORY = 60
+H1_HISTORY = 480       # 20 days: the H4 parabolic SAR needs a long history (one request, same cost)
 M1_HISTORY = 2000
 
 
@@ -191,6 +192,8 @@ class SymState:
         self.next_h1 = self.next_m15 = self.next_m1 = 0.0
         self.tries = {"h1": 0, "m15": 0, "m1": 0}
         self.need_m1 = False
+        self.h4key = None
+        self.h4ctx = None
         self.m1_gap = M1_GAP_IDLE
         self.fail_since = None
         self.warned = False
@@ -297,6 +300,18 @@ class Scanner:
         return True
 
     # ---- evaluation --------------------------------------------------------
+    def mark_long_term(self, s, res):
+        """Flag the signals that go with the H4 parabolic SAR (never breaks the scanner)."""
+        try:
+            key = (len(s.h1), s.h1[-1].t) if s.h1 else None
+            if key != s.h4key:
+                s.h4key = key
+                s.h4ctx = H4.prepare(s.h1) if s.h1 else None
+            if s.h4ctx is not None:
+                H4.annotate(s.h4ctx, res.signals)
+        except Exception as e:  # noqa: BLE001
+            print(f"[{s.name}] H4 layer failed:", e)
+
     def evaluate(self, s, now):
         h2 = S.closed_only(S.build_h2(s.h1), now)
         m15 = S.closed_only(s.m15, now)
@@ -305,6 +320,7 @@ class Scanner:
             latest = s.m1[-1].t + 60
             m2 = [c for c in S.build_m2(s.m1) if c.close_time <= min(now, latest)]
         res = S.run_engine(h2, m15, m2, self.day_start)
+        self.mark_long_term(s, res)
         was_m2 = s.need_m1
         s.result = res
         # 1-minute data only while a 2-minute stage can still produce a signal (the wait filter ends it)
@@ -331,7 +347,7 @@ class Scanner:
             self.count += 1
             title = "ستاپ خرید ↗️" if sig.direction == "BUY" else "ستاپ فروش ↘️"
             hm = tehran_hm(sig.time).translate(str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹"))
-            self.tg.send(f"{self.tag}{title}\n{s.name}\n{hm} (ایران)\n\n{R.details_text(sig)}")
+            self.tg.send(f"{self.tag}{title}\n{R.name_with_label(s.name, sig)}\n{hm} (ایران)\n\n{R.details_text(sig)}")
             print(f"[{s.name}] ALERT {sig.direction} at {tehran_hm(sig.time)}")
 
     # ---- main loop ---------------------------------------------------------

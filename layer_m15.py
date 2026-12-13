@@ -3,9 +3,11 @@ layer_m15.py - LAYER 2 (15-minute): the tooth, the locked zone, the break.
 
 Rule (BUY; SELL is the mirror): RSI(2) on Close. A "tooth" is the first candle after a correction
 that turns RSI back in the main direction (a V). Its high/low is the locked zone. A newer tooth
-moves the zone while no M15 candle has closed beyond the old zone. When an M15 candle CLOSES beyond
+moves the zone while no M15 candle has closed beyond the old zone, but only when it is HIGHER
+(SELL; lower for BUY): a lower newer tooth is ignored and the higher tooth stays (prefer_higher_tooth). When an M15 candle CLOSES beyond
 the zone (above it for BUY, below it for SELL) the layer is "broken" and the 2-minute layer starts.
-After the break, a close beyond the other side of the broken zone cancels the setup (M15_CANCEL).
+After the break, `cancel_closes` consecutive closes beyond the other side of the broken zone cancel the
+setup (M15_CANCEL); one small touch or a single close that comes back does not.
 
 To change this layer: replace this file only. Keep the names `CONFIG`, `config`, `prepare`, `Setup`.
 Setup.on_candle(idx, time_) returns a list of (event, text); events the engine understands:
@@ -21,6 +23,9 @@ from indicators import rsi_mt5
 
 CONFIG = {
     "rsi_period": 2,
+    "cancel_closes": 1,   # consecutive M15 closes beyond the far side of the zone that cancel the setup
+    "prefer_higher_tooth": True,   # a newer tooth that forms lower (SELL) / higher (BUY) than the current one
+                                   # does NOT replace it; only a tooth beyond it on the far side does
 }
 
 
@@ -59,6 +64,7 @@ class Setup:
         self.zone = self.bz = None
         self.zone_t = self.tooth_t = None
         self.break_open = self.break_close = 0
+        self.beyond = 0
 
     def on_candle(self, idx: int, time_: int):
         c = self.ctx.m15[idx]
@@ -76,12 +82,17 @@ class Setup:
                 self.break_open, self.break_close = c.t, time_
                 return [("M15_BREAK", f"{d} zone={self.bz}")]
             if is_tooth(self.ctx.rsi, idx, d):
-                self.zone = (c.l, c.h)
+                new = (c.l, c.h)
+                if self.zone is not None and self.ctx.cfg["prefer_higher_tooth"] and (
+                        (d == "SELL" and new[1] <= self.zone[1]) or (d == "BUY" and new[0] >= self.zone[0])):
+                    return [("TOOTH_IGNORED", f"{d} lower tooth zone={new}, keeping {self.zone}")]
+                self.zone = new
                 self.zone_t = c.t
                 return [("TOOTH", f"{d} zone={self.zone}")]
             return []
-        cancel = (d == "BUY" and c.c < self.bz[0]) or (d == "SELL" and c.c > self.bz[1])
-        if cancel:
+        out = (d == "BUY" and c.c < self.bz[0]) or (d == "SELL" and c.c > self.bz[1])
+        self.beyond = self.beyond + 1 if out else 0
+        if self.beyond >= self.ctx.cfg["cancel_closes"]:
             self.reset(time_)
             return [("M15_CANCEL", d)]
         return []

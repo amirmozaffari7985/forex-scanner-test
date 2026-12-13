@@ -23,47 +23,12 @@ import engine as S
 import sweep as W
 
 
-def _t(t, ref):
-    """MetaTrader time of a candle; with the date when it is not on the signal's day."""
-    if t is None:
-        return "-"
-    off = S.sofia_offset(t)
-    d = time.gmtime(t + off)
-    dr = time.gmtime(ref + S.sofia_offset(ref))
-    hm = f"{d.tm_hour:02d}:{d.tm_min:02d}"
-    return hm if (d.tm_mon, d.tm_mday) == (dr.tm_mon, dr.tm_mday) else f"{d.tm_mon:02d}-{d.tm_mday:02d} {hm}"
-
-
-SEP = "-" * 50
-
-
-def _r(x):
-    return f"{x:g}R" if abs(x) > 1e-9 else "0R"
+SEP = R.SEP
 
 
 def one_line(day, name, sig, j):
     """One trade block in the trader's format."""
-    info = sig.info or {}
-    t = info.get("signal", sig.time)
-    direction = f"BUY↗️" if sig.direction == "BUY" else "SELL↘️"
-    mark = {"FAIL": "❌", "NEUTRAL": "⚪", "USEFUL": "✅", "EXCELLENT": "✅✅", "OPEN": "⏳"}[j["cls"]]
-    if j["cls"] == "EXCELLENT" and j["mfe_r"] >= 6.0:   # an even bigger move: three ticks
-        mark = "✅✅✅"
-    h2_arrow = "↘️" if sig.direction == "BUY" else "↗️"   # the finished H2 candle = the current trend
-    lines = [
-        f"{R.server_hm(t)} - {name} - {direction} - {mark} {_r(round(j['realized_r'], 1))}",
-        f"(H2) - {h2_arrow} {_t(info.get('h2'), t)}",
-        f"(M15) - {_t(info.get('tooth'), t)}",
-    ]
-    if info.get("mfi_peak") is not None:
-        parts = []
-        if info.get("mfi_peak1") is not None:
-            parts.append(f"{_t(info['mfi_peak1'], t)} 1️⃣")
-        parts.append(f"{_t(info['mfi_peak'], t)} 2️⃣")
-        lines.append("(M2) - " + " - ".join(parts))
-    else:
-        lines.append(f"(M2) - ▶️ {_t(t, t)}")
-    return "\n".join(lines)
+    return R.trade_block(name, sig, j)
 
 
 def main():
@@ -86,6 +51,7 @@ def main():
     kwargs, desc = SCN.build(selected)
     W._DATA.update(data)
 
+    debug = []  # (day label, engine log) of the symbol asked for in DEBUG_SYMBOL
     rows = []   # (day label, time, name, sig, judged)
     for label, ds, de in days:
         for n in data:
@@ -93,6 +59,8 @@ def main():
             if len(m1) < 200 or not h1 or not m15:
                 continue
             res = S.run_engine(S.build_h2(h1), m15, S.build_m2(m1), ds, **kwargs)
+            if n == os.environ.get("DEBUG_SYMBOL", "").strip().upper():
+                debug.append((label, res.log))
             for sig in res.signals:
                 if ds <= sig.time <= de:
                     rows.append((label, sig.time, n, sig, R.judge(sig, m1, int(de), R.pip_size(n))))
@@ -129,6 +97,12 @@ def main():
                     + (f" از کل {all_count}" if want else "") + f" (خرید {buys} | فروش {len(rows) - buys})"]
     out += [f"{R.NAMES[k]}: {v}" for k, v in cnt.items() if k != "OPEN" or v]
     out.append(f"مجموع نتیجه با هدف ۳R و ریسک‌فری: {total:+.1f}R")
+    if debug:
+        out += ["", "═══ گزارش تشخیصی " + os.environ["DEBUG_SYMBOL"].upper() + " (ساعت متاتریدر، لحظه بسته شدن کندل) ═══"]
+        for label, log in debug:
+            out.append(label.replace("-", "/") + SEP)
+            for tm, kind, text in log:
+                out.append(f"{R.server_hm(tm)} {kind} {text}"[:160])
     if os.environ.get("FEATURES", "").lower() == "true":
         cols = ["risk", "zone", "wave", "gap", "lower", "ret", "over", "wait", "p1"]
         out += ["", "═══ جدول ویژگی‌ها (برای تحلیل) ═══", "نماد,جهت,ساعت,نتیجه,mfe,R," + ",".join(cols)]

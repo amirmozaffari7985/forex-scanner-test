@@ -55,6 +55,8 @@ class Result:
     direction: Optional[str] = None  # H2 direction right now
     mode: str = "WAIT_H2"  # WAIT_H2 / M15 / M2 (M2: at least one setup is in the 2-minute stage)
     need_m2_from: Optional[int] = None  # epoch from which 1-minute data is needed
+    m2_until: Optional[int] = None      # no 1-minute data needed after this moment (None = no limit)
+    m2_armed: bool = False              # a 2-minute range is armed: an entry can come on the next candle
     signals: List[Signal] = field(default_factory=list)
     log: List[Tuple[int, str, str]] = field(default_factory=list)
 
@@ -62,11 +64,18 @@ class Result:
 class Track:
     """One setup of one direction: an M15 setup and, after its break, an M2 setup."""
 
-    def __init__(self, direction, start_time, h2_t, ctx15, ctx2, res):
+    def __init__(self, direction, start_time, h2_t, ctx15, ctx2, res, look_from=None, now=None):
         self.direction, self.h2_t = direction, h2_t
         self.ctx15, self.ctx2, self.res = ctx15, ctx2, res
-        self.m15 = layer_m15.Setup(ctx15, direction, start_time)
+        # look_from: the M15 layer also reads the candles from the opening of the 2-hour candle that gave the
+        # direction (a tooth right before the H2 candle closed counts); they are replayed here, the ones that
+        # close at `now` or later arrive live
+        self.m15 = layer_m15.Setup(ctx15, direction, start_time if look_from is None else look_from)
         self.m2 = None
+        if look_from is not None:
+            for k, c in enumerate(ctx15.m15):
+                if c.t >= look_from and c.close_time < now:
+                    self.on_m15(k, c.close_time)
 
     @property
     def mode(self):
@@ -88,7 +97,7 @@ class Track:
         events, sig = self.m2.on_candle(idx, time_)
         for kind, text in events:
             self.res.log.append((time_, kind, text))
-            if kind == "M2_INVALID":      # the 2-minute layer gave up: wait for the next M15 tooth
+            if kind in ("M2_INVALID", "M2_DONE"):   # the 2-minute layer is finished: wait for the next M15 tooth
                 self.m15.reset(time_)
                 self.m2 = None
                 return False
@@ -98,8 +107,9 @@ class Track:
         self.res.signals.append(Signal(self.direction, time_, self.m15.break_close,
                                        sig["entry"], sig["stop"], info, False))
         self.res.log.append((time_, "SIGNAL", self.direction))
-        self.m15.reset(time_)
-        self.m2 = None
+        if not sig.get("continue"):       # a layer may keep the setup alive for a second shot
+            self.m15.reset(time_)
+            self.m2 = None
         return True
 
 
@@ -135,7 +145,9 @@ def run_engine(h2: List[Candle], m15: List[Candle], m2: List[Candle],
             j -= 1
         return h2[j].t
 
-    def new_track(direction, time_, h2_t):
+    def new_track(direction, time_, h2_t, replay=False):
+        if replay:
+            return Track(direction, time_, h2_t, ctx15, ctx2, res, look_from=h2_t, now=time_)
         return Track(direction, time_, h2_t, ctx15, ctx2, res)
 
     hstate = None
@@ -144,17 +156,19 @@ def run_engine(h2: List[Candle], m15: List[Candle], m2: List[Candle],
     started = start_time is None
     last_h2 = None
 
-    def begin_day():
+    def begin_day(now=None):
         nonlocal started, hdir
         started = True
         if hstate is not None and last_h2 is not None:
             hdir = layer_h2.direction(hstate)
-            slots[hdir] = new_track(hdir, start_time, state_candle(last_h2))
             res.log.append((start_time, "DAY_START", hdir))
+            h2_t = state_candle(last_h2)
+            slots[hdir] = Track(hdir, start_time, h2_t, ctx15, ctx2, res, look_from=h2_t,
+                                now=start_time if now is None else now)
 
     for time_, prio, idx in events:
         if not started and time_ >= start_time:
-            begin_day()
+            begin_day(time_)
         if prio == 0:  # ---------------- H2 candle closed
             st = states[idx]
             last_h2 = idx
@@ -164,7 +178,7 @@ def run_engine(h2: List[Candle], m15: List[Candle], m2: List[Candle],
             if st != hstate:
                 hstate = st
                 hdir = layer_h2.direction(st)
-                slots[hdir] = new_track(hdir, time_, state_candle(idx))
+                slots[hdir] = new_track(hdir, time_, state_candle(idx), replay=True)
                 res.log.append((time_, "H2_FLIP", hdir))
             continue
         if not started:
@@ -192,4 +206,7 @@ def run_engine(h2: List[Candle], m15: List[Candle], m2: List[Candle],
         res.mode = "M2" if in_m2 else "M15"
         if in_m2:
             res.need_m2_from = min(t.m15.break_open for t in in_m2) - M2_WARMUP_SECONDS
+            ends = [getattr(t.m2, "expires", None) for t in in_m2]
+            res.m2_until = None if any(x is None for x in ends) else max(ends)
+            res.m2_armed = any(getattr(t.m2, "is_armed", False) for t in in_m2)
     return res

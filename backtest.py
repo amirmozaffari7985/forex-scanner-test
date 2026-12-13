@@ -126,7 +126,7 @@ def main():
                     got, _ = analyze_day(name, data[name], day_start, day_end)
                     items += [(name, s, j) for s, j in got]
             items.sort(key=lambda x: x[1].time)
-            head = f"🧪 بک‌تست {label} ({SC.WINDOW_START_H:02d}:00 تا {SC.WINDOW_END_H:02d}:00 تهران)\n{MODE_NAMES[mode]}: {len(items)} سیگنال"
+            head = f"🧪 بک‌تست {label} ({SC.WINDOW_START_H:02d}:00 تا 21:30 تهران)\n{MODE_NAMES[mode]}: {len(items)} سیگنال"
             blocks = [head] + [format_signal(n, s, j) for n, s, j in items]
             if items:
                 cnt = {k: sum(1 for _, _, j in items if j["cls"] == k) for k in R.NAMES}

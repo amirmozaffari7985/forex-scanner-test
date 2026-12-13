@@ -106,6 +106,16 @@ class Setup:
         self.prev = None          # the peak the armed one was compared with
         self.after = None         # first candle index after the armed peak
 
+    @property
+    def expires(self):
+        """After this moment no signal can come any more (max_wait_min filter); None = no limit."""
+        w = self.ctx.cfg.get("max_wait_min")
+        return self.break_close + int(w * 60) + 240 if w else None
+
+    @property
+    def is_armed(self):
+        return self.armed is not None
+
     # --- helpers (sell frame: "far" = the trade direction side) ---
     def _far(self, c):
         return c.l if self.direction == "SELL" else c.h
@@ -132,7 +142,7 @@ class Setup:
             self.next += 1
             ev, sig = self._step(i)
             events += ev
-            if sig is not None:
+            if sig is not None and i == idx:     # a signal found while catching up on older candles is stale
                 signal = sig
         return events, signal
 

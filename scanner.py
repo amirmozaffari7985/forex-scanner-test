@@ -36,11 +36,16 @@ SYMBOLS = [  # (name shown, Twelve Data symbol)
 ]
 
 WINDOW_START_H = 8   # Tehran time (engine forgets everything before this)
-WINDOW_END_H = 18
+WINDOW_END_H = 21.5   # Tehran time: 21:30
 SHIFT_SECONDS = 4 * 3600
 MAX_ALERT_AGE = 20 * 60
 RATE_PER_MIN = 7          # free plan allows 8
-DAILY_WARN = 760          # free plan allows 800
+DAILY_LIMIT = 800         # free plan allows 800 requests a day
+DAILY_WARN = 700          # warn the trader here
+CREDIT_RESERVE = 40       # kept for the status message and the end-of-day report (about 10 requests)
+M1_GAP_IDLE = 4 * 60      # 1-minute data is read this often while no 2-minute range is armed
+M1_GAP_ARMED = 2 * 60     # ... and this often once a range is armed (an entry can come on the next candle)
+STATUS_BEFORE_END = 30 * 60   # the "how are the signals doing" message goes out this long before the end
 M15_HISTORY = 120
 H1_HISTORY = 60
 M1_HISTORY = 2000
@@ -168,11 +173,11 @@ def another_scan_running():
     return False
 
 
-def dispatch_next(origin, count, seen):
+def dispatch_next(origin, count, seen, credits=0):
     ref = os.environ.get("GITHUB_REF_NAME", "main")
     github_api("actions/workflows/scanner.yml/dispatches", "POST", {
         "ref": ref,
-        "inputs": {"origin": str(origin), "count": str(count), "seen": ";".join(sorted(seen))[-30000:]},
+        "inputs": {"origin": str(origin), "count": str(count), "credits": str(int(credits)), "seen": ";".join(sorted(seen))[-30000:]},
     })
 
 
@@ -186,6 +191,7 @@ class SymState:
         self.next_h1 = self.next_m15 = self.next_m1 = 0.0
         self.tries = {"h1": 0, "m15": 0, "m1": 0}
         self.need_m1 = False
+        self.m1_gap = M1_GAP_IDLE
         self.fail_since = None
         self.warned = False
         self.logged = set()
@@ -206,6 +212,8 @@ class Scanner:
         self.started_msg = continuation
         self.begin = clock.time()
         self.credit_warned = False
+        self.reserve_warned = False
+        self.status_sent = False
         self.tag = "🧪 (آزمایشی)\n" if test else ""
 
     # ---- data refresh -----------------------------------------------------
@@ -285,7 +293,7 @@ class Scanner:
             s.next_m1 = now + 10
         else:
             s.tries["m1"] = 0
-            s.next_m1 = e + S.M2 + 10
+            s.next_m1 = e + s.m1_gap + 10
         return True
 
     # ---- evaluation --------------------------------------------------------
@@ -299,9 +307,13 @@ class Scanner:
         res = S.run_engine(h2, m15, m2, self.day_start)
         was_m2 = s.need_m1
         s.result = res
-        s.need_m1 = res.need_m2_from is not None
+        # 1-minute data only while a 2-minute stage can still produce a signal (the wait filter ends it)
+        s.need_m1 = res.need_m2_from is not None and (res.m2_until is None or now < res.m2_until)
+        s.m1_gap = M1_GAP_ARMED if res.m2_armed else M1_GAP_IDLE
         if s.need_m1 and not was_m2:
             s.next_m1 = now  # fetch the 1-minute data right away
+        elif s.need_m1:
+            s.next_m1 = min(s.next_m1, (int(now) // S.M2) * S.M2 + s.m1_gap + 10)
         for ev in res.log:
             key = (ev[0], ev[1])
             if key not in s.logged:
@@ -325,17 +337,27 @@ class Scanner:
     # ---- main loop ---------------------------------------------------------
     def tick(self):
         now = self.clock.time()
+        used = self.api.credits
         for s in self.syms:
             changed = False
-            if now >= s.next_h1:
-                changed |= self.refresh_h1(s, now)
-            if now >= s.next_m15:
-                changed |= self.refresh_m15(s, now)
+            if used < DAILY_LIMIT - 10:
+                if now >= s.next_h1:
+                    changed |= self.refresh_h1(s, now)
+                if now >= s.next_m15:
+                    changed |= self.refresh_m15(s, now)
             if changed:
                 self.evaluate(s, now)
-            if s.need_m1 and now >= s.next_m1:
+            if s.need_m1 and now >= s.next_m1 and self.api.credits < DAILY_LIMIT - CREDIT_RESERVE:
                 if self.refresh_m1(s, now):
                     self.evaluate(s, now)
+        if self.api.credits >= DAILY_LIMIT - CREDIT_RESERVE and not self.reserve_warned:
+            self.reserve_warned = True
+            self.tg.send(f"{self.tag}⚠️ درخواست‌های امروز رو به پایان است ({self.api.credits} از {DAILY_LIMIT}). "
+                         f"دریافت داده ۲ دقیقه‌ای متوقف شد تا گزارش پایان روز ممکن باشد.")
+        if (not self.test and not self.status_sent
+                and 0 <= now - (self.day_end - STATUS_BEFORE_END) < 600 and now < self.day_end - 60):
+            self.status_sent = True
+            self.send_status(now)
         for s in self.syms:
             self._check_outage(s, now)
         self.maybe_start_message(now)
@@ -366,7 +388,7 @@ class Scanner:
             self.tg.send(f"{self.tag}🏁 آزمایش تمام شد. هشدارها: {self.count}")
         elif now < self.day_end - 60:
             try:
-                dispatch_next(self.origin, self.count, self.seen)
+                dispatch_next(self.origin, self.count, self.seen, self.api.credits)
                 print("next shift dispatched")
             except Exception as e:  # noqa: BLE001
                 print("dispatch failed:", e)
@@ -376,23 +398,38 @@ class Scanner:
             self.final_report()
         return self.count
 
-    def final_report(self):
-        """Replay the whole day once more and judge every signal of the day."""
+    def day_items(self, end, fresh=True):
+        """(name, signal, judged) of every signal of the day, judged up to `end`.
+        Uses the data already in memory; only the 1-minute data of symbols with signals is read again
+        (one request each, and only while the daily budget allows it)."""
+        lo = tehran_day_bounds(self.day_end - 3600)[0]
+        items = []
+        for s in self.syms:
+            res = s.result
+            sigs = [g for g in (res.signals if res else []) if lo <= g.time <= end]
+            if not sigs:
+                continue
+            if fresh and self.api.credits < DAILY_LIMIT:
+                try:
+                    s.m1 = self.api.candles(s.td, "1min", M1_HISTORY)
+                except Exception as e:  # noqa: BLE001
+                    print(f"[{s.name}] 1min for the report failed (old data used):", e)
+            for g in sigs:
+                items.append((s.name, g, R.judge(g, s.m1, int(end), R.pip_size(s.name))))
+        return items
+
+    def send_status(self, now):
         try:
-            day_start = tehran_day_bounds(self.day_end - 3600)[0]
-            items = []
-            for s in self.syms:
-                h1 = self.api.candles(s.td, "1h", H1_HISTORY)
-                m15 = self.api.candles(s.td, "15min", M15_HISTORY)
-                m1 = self.api.candles(s.td, "1min", M1_HISTORY)
-                now = self.clock.time()
-                m2 = [c for c in S.build_m2(m1) if c.close_time <= now]
-                res = S.run_engine(S.closed_only(S.build_h2(h1), now), S.closed_only(m15, now), m2, day_start)
-                for sig in res.signals:
-                    if day_start <= sig.time <= self.day_end:
-                        items.append((s.name, sig, R.judge(sig, m1, int(self.day_end), R.pip_size(s.name))))
+            for text in R.format_status(self.day_items(now), tehran_hm(now)):
+                self.tg.send(f"{self.tag}{text}")
+        except Exception as e:  # noqa: BLE001
+            print("status failed:", e)
+
+    def final_report(self):
+        """Judge every signal of the day (from the data already in memory) and send the report."""
+        try:
             label = time.strftime("%Y-%m-%d", time.gmtime(self.day_end + S.TEHRAN_OFFSET))
-            for text in R.format_report(items, label, tehran_hm):
+            for text in R.format_report(self.day_items(int(self.day_end)), label, tehran_hm):
                 self.tg.send(text)
         except Exception as e:  # noqa: BLE001
             print("report failed:", e)
@@ -410,6 +447,7 @@ def main():
     test_minutes = os.environ.get("INPUT_TEST_MINUTES", "").strip()
     origin_in = os.environ.get("INPUT_ORIGIN", "").strip()
     api = TwelveData(key, clock)
+    api.credits = int(os.environ.get("INPUT_CREDITS") or 0)   # requests already used today (earlier shifts)
 
     if test_minutes:
         end = now + float(test_minutes) * 60

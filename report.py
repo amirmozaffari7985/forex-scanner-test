@@ -81,34 +81,118 @@ TRADE = {"SL": "حد ضرر خورد", "BE": "ریسک‌فری شد و به ن�
          "OPEN": "تا پایان روز باز ماند"}
 
 
-def format_report(items, day_label: str, tehran_hm) -> List[str]:
-    if not items:
-        return [f"📊 گزارش {day_label}\nامروز سیگنالی صادر نشد."]
-    lines = [f"📊 گزارش {day_label}"]
-    counts = {k: 0 for k in NAMES}
-    total_r = 0.0
-    for name, sig, j in sorted(items, key=lambda x: x[1].time):
-        d = "خرید" if sig.direction == "BUY" else "فروش"
-        lines.append(
-            f"\n{name} | {tehran_hm(sig.time)} | {d}" + "\n"
-            f"ارزیابی: {NAMES[j['cls']]}\n"
-            f"حد ضرر (فراکتال): {j['risk_pips']:.1f} پیپ | بیشترین حرکت به نفع ما: {j['mfe_r']:.1f} برابر\n"
-            f"با هدف ۳ برابر: {TRADE[j['trade']]} ({j['realized_r']:+.1f} برابر ریسک)")
-        counts[j["cls"]] += 1
-        total_r += j["realized_r"]
-    lines.append(
-        f"\nجمع‌بندی: {len(items)} سیگنال | عالی {counts['EXCELLENT']} | مفید {counts['USEFUL']} | "
-        f"خنثی {counts['NEUTRAL']} | شکست {counts['FAIL']} | نامشخص {counts['OPEN']}\n"
-        f"مجموع نتیجه با هدف ۳ برابر: {total_r:+.1f} برابر ریسک")
-    lines.append("نتیجه تقریبی است (بدون اسپرد). داخل یک کندل یک‌دقیقه‌ای اگر هم حد ضرر و هم هدف لمس شود، حد ضرر حساب می‌شود.")
-    text, out = "", []
+SEP = "-" * 50
+MARKS = {"FAIL": "❌", "NEUTRAL": "⚪", "USEFUL": "✅", "EXCELLENT": "✅✅", "OPEN": "⏳"}
+
+
+def _r(x):
+    return f"{x:g}R" if abs(x) > 1e-9 else "0R"
+
+
+def _t(t, ref):
+    """MetaTrader time of a candle; with the date when it is not on the signal's day."""
+    if t is None:
+        return "-"
+    off = S.sofia_offset(t)
+    d = _time.gmtime(t + off)
+    dr = _time.gmtime(ref + S.sofia_offset(ref))
+    hm = f"{d.tm_hour:02d}:{d.tm_min:02d}"
+    return hm if (d.tm_mon, d.tm_mday) == (dr.tm_mon, dr.tm_mday) else f"{d.tm_mon:02d}-{d.tm_mday:02d} {hm}"
+
+
+def candle_lines(sig) -> List[str]:
+    """The three layer lines (H2 / M15 / M2) of a signal, the same in alerts, reports and backtests."""
+    info = sig.info or {}
+    t = info.get("signal", sig.time)
+    h2_arrow = "↘️" if sig.direction == "BUY" else "↗️"   # the finished H2 candle = the current trend
+    lines = [f"(H2) - {h2_arrow} {_t(info.get('h2'), t)}", f"(M15) - {_t(info.get('tooth'), t)}"]
+    if info.get("mfi_peak") is not None:
+        parts = []
+        if info.get("mfi_peak1") is not None:
+            parts.append(f"{_t(info['mfi_peak1'], t)} 1️⃣")
+        parts.append(f"{_t(info['mfi_peak'], t)} 2️⃣")
+        lines.append("(M2) - " + " - ".join(parts))
+    else:
+        lines.append(f"(M2) - ▶️ {_t(t, t)}")
+    return lines
+
+
+def trade_block(name, sig, j) -> str:
+    """One trade block in the trader's format (used by the backtest list and the daily report)."""
+    info = sig.info or {}
+    t = info.get("signal", sig.time)
+    direction = "BUY↗️" if sig.direction == "BUY" else "SELL↘️"
+    mark = MARKS[j["cls"]]
+    if j["cls"] == "EXCELLENT" and j["mfe_r"] >= 6.0:   # an even bigger move: three ticks
+        mark = "✅✅✅"
+    head = f"{server_hm(t)} - {name} - {direction} - {mark} {_r(round(j['realized_r'], 1))}"
+    return "\n".join([head] + candle_lines(sig))
+
+
+def totals_lines(items) -> List[str]:
+    counts = {k: sum(1 for _, _, j in items if j["cls"] == k) for k in NAMES}
+    total = sum(j["realized_r"] for _, _, j in items)
+    buys = sum(1 for _, g, _ in items if g.direction == "BUY")
+    out = [f"کل معامله‌ها: {len(items)} (خرید {buys} | فروش {len(items) - buys})"]
+    out += [f"{NAMES[k]}: {v}" for k, v in counts.items() if k != "OPEN" or v]
+    out.append(f"مجموع نتیجه با هدف ۳R و ریسک‌فری: {total:+.1f}R")
+    return out
+
+
+def _chunks(lines: List[str], limit: int = 3500) -> List[str]:
+    out, text = [], ""
     for ln in lines:
-        if len(text) + len(ln) > 3500:
-            out.append(text)
+        if text and len(text) + len(ln) + 1 > limit:
+            out.append(text.rstrip("\n"))
             text = ""
         text += ln + "\n"
-    out.append(text)
+    out.append(text.rstrip("\n"))
     return out
+
+
+def format_report(items, day_label: str, tehran_hm) -> List[str]:
+    """End-of-day report, in the same style as the backtest list."""
+    head = f"📊 گزارش روزانه {day_label}"
+    if not items:
+        return [f"{head}\nامروز سیگنالی صادر نشد."]
+    lines = [head, "ساعت‌ها به وقت متاتریدر (کندل ورود). R = برابر ریسک.", "",
+             day_label.replace("-", "/") + SEP, ""]
+    for name, sig, j in sorted(items, key=lambda x: x[1].time):
+        lines += [trade_block(name, sig, j), ""]
+    lines += ["═══ جمع‌بندی ═══"] + totals_lines(items)
+    return _chunks(lines)
+
+
+def status_text(name, sig, j) -> str:
+    """One short line: how a signal of the day is doing right now."""
+    t = (sig.info or {}).get("signal", sig.time)
+    d = "BUY↗️" if sig.direction == "BUY" else "SELL↘️"
+    head = f"{server_hm(t)} - {name} - {d} - "
+    tr = j["trade"]
+    if tr == "SL":
+        return head + "❌ حد ضرر خورد (-1R)"
+    if tr == "TP":
+        return head + "✅ به هدف ۳R رسید (+3R)"
+    if tr == "BE":
+        return head + f"⚪ تا {j['mfe_r']:.1f}R رفت و به نقطه ورود برگشت (0R)"
+    if j["mfe_r"] >= 1.0:
+        return head + f"⏳ باز است | تا {j['mfe_r']:.1f}R رفته، حد ضرر روی ورود | الان {j['end_r']:+.1f}R"
+    if j["end_r"] >= 0:
+        return head + f"⏳ باز است | الان در سود ({j['end_r']:+.1f}R) | بیشترین {j['mfe_r']:.1f}R"
+    return head + f"⏳ باز است | الان در ضرر ({j['end_r']:+.1f}R) | بیشترین {j['mfe_r']:.1f}R"
+
+
+def format_status(items, label: str) -> List[str]:
+    head = f"📋 وضعیت سیگنال‌های امروز تا ساعت {label} (ایران)"
+    if not items:
+        return [f"{head}\nتا الان سیگنالی صادر نشده است."]
+    lines = [head, "ساعت‌ها به وقت متاتریدر (کندل ورود).", ""]
+    for name, sig, j in sorted(items, key=lambda x: x[1].time):
+        lines.append(status_text(name, sig, j))
+    still = sum(1 for _, _, j in items if j["trade"] == "OPEN")
+    total = sum(j["realized_r"] for _, _, j in items)
+    lines += ["", f"باز: {still} | بسته: {len(items) - still} | جمع تا الان: {total:+.1f}R"]
+    return _chunks(lines)
 
 
 def _hm(epoch):
@@ -122,23 +206,6 @@ def server_hm(t):
 
 
 def details_text(sig) -> str:
-    """The candles behind a signal: only the opening time on the MetaTrader chart."""
-    i = sig.info or {}
-    out = ["🔎 کندل‌ها (ساعت متاتریدر):"]
-    if i.get("h2") is not None:
-        out.append(f"• دو ساعته: {server_hm(i['h2'])}")
-    if i.get("tooth") is not None:
-        out.append(f"• دندانه ۱۵ دقیقه: {server_hm(i['tooth'])}")
-    if i.get("peak") is not None:
-        out.append(f"• اوج اصلاح ۲ دقیقه (RSI): {server_hm(i['peak'])}")
-    if i.get("mfi_peak1") is not None:
-        out.append(f"• قله اول ۲ دقیقه (MFI): {server_hm(i['mfi_peak1'])}")
-    if i.get("mfi_peak") is not None:
-        out.append(f"• قله دوم ۲ دقیقه (MFI): {server_hm(i['mfi_peak'])}")
-    if i.get("touch") is not None:
-        out.append(f"• لمس خط سوم بولینگر ۲ دقیقه: {server_hm(i['touch'])}")
-    if i.get("cross") is not None and i.get("cross") != i.get("signal"):
-        out.append(f"• کندل عبور از خط اول: {server_hm(i['cross'])}")
-    if i.get("signal") is not None:
-        out.append(f"• کندل ورود: {server_hm(i['signal'])}")
-    return "\n".join(out)
+    """The candles behind a signal, in the same style as the backtest list (MetaTrader time)."""
+    t = (sig.info or {}).get("signal", sig.time)
+    return "\n".join(candle_lines(sig) + [f"(ورود) - {_t(t, t)}"])

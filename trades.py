@@ -31,6 +31,74 @@ def one_line(day, name, sig, j):
     return R.trade_block(name, sig, j)
 
 
+LAB_RULES = [
+    ("فعلی (ریسک‌فری در ۱R، هدف ۳R)", {}),
+    ("بستن بعد از ۲۰ دقیقه اگر کمتر از ۰٫۳R رفته", {"time_min": 20, "time_need": 0.3}),
+    ("بستن بعد از ۳۰ دقیقه اگر کمتر از ۰٫۳R رفته", {"time_min": 30, "time_need": 0.3}),
+    ("بستن بعد از ۴۵ دقیقه اگر کمتر از ۰٫۳R رفته", {"time_min": 45, "time_need": 0.3}),
+    ("بستن بعد از ۳۰ دقیقه اگر کمتر از ۰٫۵R رفته", {"time_min": 30, "time_need": 0.5}),
+    ("ریسک‌فری در ۰٫۷R", {"be_trigger": 0.7}),
+    ("ریسک‌فری در ۰٫۵R", {"be_trigger": 0.5}),
+    ("حد ضرر در ۰٫۸ ریسک", {"stop_frac": 0.8}),
+    ("ریسک‌فری ۰٫۷R + بستن ۳۰ دقیقه/۰٫۳R", {"be_trigger": 0.7, "time_min": 30, "time_need": 0.3}),
+]
+
+
+def collect(data, days, kwargs):
+    """Run the engine over every day and symbol -> (rows, lab, debug)."""
+    debug = []  # (day label, engine log, 15-minute candles with RSI) of the symbol asked for in DEBUG_SYMBOL
+    rows = []   # (day label, time, name, sig, judged)
+    lab = []    # (name, sig, 1-minute candles of the day, end of the day) for the management lab
+    for label, ds, de in days:
+        for n in data:
+            h1, m15, m1 = W.slice_day(data[n], de)
+            if len(m1) < 200 or not h1 or not m15:
+                continue
+            res = S.run_engine(S.build_h2(h1), m15, S.build_m2(m1), ds, **kwargs)
+            if n == os.environ.get("DEBUG_SYMBOL", "").strip().upper():
+                import layer_m15 as L15
+                cx = L15.prepare(m15)
+                tab = [(c.t, c.o, c.h, c.l, c.c, cx.rsi[k]) for k, c in enumerate(m15) if ds - 3 * 3600 <= c.t < de]
+                debug.append((label, res.log, tab))
+            for sig in res.signals:
+                if ds <= sig.time <= de:
+                    rows.append((label, sig.time, n, sig, R.judge(sig, m1, int(de), R.pip_size(n))))
+                    lab.append((n, sig, m1, int(de)))
+    return rows, lab, debug
+
+
+def compare_table(data, days):
+    """One run per prepared scenario (scenarios.SUITE) -> a comparison table."""
+    out = ["", "═══ مقایسه سناریوهای ضرر (همه معامله‌ها، همین بازه) ═══",
+           "سناریو | معامله | جمع R | میانگین | نیمه اول | نیمه دوم | افت | ضرر | صفر | سود کوچک | سود",
+           "(فقط سناریویی که در هر دو نیمه از «فعلی» بهتر باشد قابل اعتماد است)"]
+    for name, cfg, mg in SCN.SUITE:
+        kw = {"h2_cfg": cfg.get("h2", {}), "m15_cfg": cfg.get("m15", {}), "m2_cfg": cfg.get("m2", {})}
+        try:
+            _, lab, _ = collect(data, days, kw)
+        except Exception as e:  # noqa: BLE001
+            out.append(f"{name} | خطا: {e}")
+            continue
+        lab.sort(key=lambda x: x[1].time)
+        rs = [R.simulate(g, m1, end, R.pip_size(n), **mg) for n, g, m1, end in lab]
+        if not rs:
+            out.append(f"{name} | 0")
+            continue
+        half = len(rs) // 2
+        peak = run = dd = 0.0
+        for x in rs:
+            run += x
+            peak = max(peak, run)
+            dd = max(dd, peak - run)
+        loss = sum(1 for x in rs if x <= -0.5)
+        zero = sum(1 for x in rs if abs(x) < 0.15)
+        win = sum(1 for x in rs if x >= 0.5)
+        out.append(f"{name} | {len(rs)} | {sum(rs):+.1f} | {sum(rs) / len(rs):+.2f} | {sum(rs[:half]):+.1f} | "
+                   f"{sum(rs[half:]):+.1f} | {dd:.1f} | {loss} ({100 * loss // len(rs)}٪) | {zero} | "
+                   f"{len(rs) - loss - zero - win} | {win}")
+    return out
+
+
 def main():
     data_dir = os.environ.get("DATA_DIR", "data")
     names = [x.strip().upper() for x in os.environ.get("SW_SYMBOLS", "").split(",") if x.strip()] or W.NAMES
@@ -55,22 +123,7 @@ def main():
         desc = "لایه ۲ دقیقه: سقف‌های اصلاح (MFI روی ۱۰۰ برای فروش) - آزمایشی"
     W._DATA.update(data)
 
-    debug = []  # (day label, engine log, 15-minute candles with RSI) of the symbol asked for in DEBUG_SYMBOL
-    rows = []   # (day label, time, name, sig, judged)
-    for label, ds, de in days:
-        for n in data:
-            h1, m15, m1 = W.slice_day(data[n], de)
-            if len(m1) < 200 or not h1 or not m15:
-                continue
-            res = S.run_engine(S.build_h2(h1), m15, S.build_m2(m1), ds, **kwargs)
-            if n == os.environ.get("DEBUG_SYMBOL", "").strip().upper():
-                import layer_m15 as L15
-                cx = L15.prepare(m15)
-                tab = [(c.t, c.o, c.h, c.l, c.c, cx.rsi[k]) for k, c in enumerate(m15) if ds - 3 * 3600 <= c.t < de]
-                debug.append((label, res.log, tab))
-            for sig in res.signals:
-                if ds <= sig.time <= de:
-                    rows.append((label, sig.time, n, sig, R.judge(sig, m1, int(de), R.pip_size(n))))
+    rows, lab, debug = collect(data, days, kwargs)
     rows.sort(key=lambda r: r[1])
 
     # which results to show (checkboxes): SHOW_FLAGS = "fail,neutral,profit" as true/false; none ticked = all
@@ -104,6 +157,18 @@ def main():
                     + (f" از کل {all_count}" if want else "") + f" (خرید {buys} | فروش {len(rows) - buys})"]
     out += [f"{R.NAMES[k]}: {v}" for k, v in cnt.items() if k != "OPEN" or v]
     out.append(f"مجموع نتیجه با هدف ۳R و ریسک‌فری: {total:+.1f}R")
+    if os.environ.get("LAB", "").lower() == "true" and lab:
+        out += ["", "═══ مقایسه قانون‌های مدیریت معامله (همه معامله‌ها، همین بازه) ═══",
+                "قانون | جمع R | میانگین | ضرر (≤ -0.5R) | صفر (±0.15R) | سود کوچک | سود (≥ 0.5R)"]
+        for name, kw in LAB_RULES:
+            rs = [R.simulate(g, m1, end, R.pip_size(n), **kw) for n, g, m1, end in lab]
+            loss = sum(1 for x in rs if x <= -0.5)
+            zero = sum(1 for x in rs if abs(x) < 0.15)
+            win = sum(1 for x in rs if x >= 0.5)
+            small = len(rs) - loss - zero - win
+            out.append(f"{name} | {sum(rs):+.1f} | {sum(rs) / len(rs):+.2f} | {loss} ({100 * loss // len(rs)}٪) | {zero} | {small} | {win}")
+    if os.environ.get("COMPARE", "").lower() == "true":
+        out += compare_table(data, days)
     if debug:
         out += ["", "═══ گزارش تشخیصی " + os.environ["DEBUG_SYMBOL"].upper() + " (ساعت متاتریدر، لحظه بسته شدن کندل) ═══"]
         for label, log, tab in debug:

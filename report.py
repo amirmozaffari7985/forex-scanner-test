@@ -76,6 +76,35 @@ def judge(sig, m1: List[S.Candle], end: int, pip: float) -> dict:
     return {**base, "cls": cls, "trade": trade, "realized_r": realized, "mfe_r": mfe, "end_r": end_r}
 
 
+def simulate(sig, m1: List[S.Candle], end: int, pip: float, be_trigger: float = 1.0, be_lock: float = 0.0,
+             stop_frac: float = 1.0, time_min: float = 0.0, time_need: float = 0.0, tp: float = TP_R) -> float:
+    """Realized R of one trade with other management rules (same 1-minute walk as judge()).
+    be_trigger/be_lock: after +be_trigger R the stop moves to the entry + be_lock R.
+    stop_frac: the stop is this part of the planned risk away (1.0 = the planned stop).
+    time_min/time_need: after time_min minutes, if the best move is still below time_need R (and the stop has not
+    moved), close at that minute's close. tp: take profit in R."""
+    sgn = 1 if sig.direction == "BUY" else -1
+    risk = abs(sig.entry - sig.stop)
+    cs = [c for c in m1 if c.t >= sig.time and c.close_time <= end]
+    if risk <= 0 or not cs:
+        return 0.0
+    moved, mfe, last = False, 0.0, sig.entry
+    for c in cs:
+        fav = ((c.h - sig.entry) if sgn == 1 else (sig.entry - c.l)) / risk
+        adv = ((sig.entry - c.l) if sgn == 1 else (c.h - sig.entry)) / risk
+        last = c.c
+        if adv >= (-be_lock if moved else stop_frac):       # stop touched first (pessimistic inside a candle)
+            return be_lock if moved else -stop_frac
+        mfe = max(mfe, fav)
+        if fav >= tp:
+            return tp
+        if fav >= be_trigger:
+            moved = True
+        if time_min and not moved and (c.close_time - sig.time) >= time_min * 60 and mfe < time_need:
+            return sgn * (c.c - sig.entry) / risk
+    return sgn * (last - sig.entry) / risk
+
+
 NAMES = {"FAIL": "شکست ❌", "NEUTRAL": "خنثی ⚪", "USEFUL": "مفید ✅", "EXCELLENT": "عالی 🌟", "OPEN": "نامشخص ⏳"}
 TRADE = {"SL": "حد ضرر خورد", "BE": "ریسک‌فری شد و به نقطه ورود برگشت", "TP": "به هدف ۳ برابر رسید",
          "OPEN": "تا پایان روز باز ماند"}

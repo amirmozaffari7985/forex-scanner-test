@@ -3,7 +3,7 @@ name: Forex scanner
 # Starts by itself Monday-Friday at 08:00 Tehran time (04:30 UTC).
 # The later triggers (08:10, 08:40, 09:10 Tehran) are backups for when GitHub starts late or skips one;
 # they exit by themselves if a scan is already running.
-# Each run lasts at most 4 hours and starts the next one, until 18:00 Tehran time.
+# Each run lasts at most 4 hours and starts the next one, until 21:30 Tehran time.
 # Manual test: Actions tab -> "Forex scanner" -> Run workflow -> test_minutes = 10
 on:
   schedule:
@@ -22,6 +22,10 @@ on:
         required: false
         default: ""
       count:
+        description: "Internal - do not fill"
+        required: false
+        default: ""
+      credits:
         description: "Internal - do not fill"
         required: false
         default: ""
@@ -52,5 +56,6 @@ jobs:
           INPUT_TEST_MINUTES: ${{ github.event.inputs.test_minutes }}
           INPUT_ORIGIN: ${{ github.event.inputs.origin }}
           INPUT_COUNT: ${{ github.event.inputs.count }}
+          INPUT_CREDITS: ${{ github.event.inputs.credits }}
           INPUT_SEEN: ${{ github.event.inputs.seen }}
         run: python -u scanner.py

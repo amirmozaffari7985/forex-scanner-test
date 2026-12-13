@@ -30,6 +30,14 @@ on:
         description: "Add a table of numbers for each trade (for analysis)"
         type: boolean
         default: false
+      use_tops:
+        description: "Comparison: 2-minute layer counts the TOPS of the retracements (layer_m2_tops.py) instead of layer_m2.py"
+        type: boolean
+        default: false
+      debug_symbol:
+        description: "Optional: one symbol, e.g. USDCAD - print what the engine did step by step (teeth, break, cancel)"
+        required: false
+        default: ""
       symbols:
         description: "Optional: only these, e.g. EURUSD,XAUUSD (empty = all five)"
         required: false
@@ -74,7 +82,9 @@ jobs:
           SW_FROM: ${{ github.event.inputs.from }}
           SW_TO: ${{ github.event.inputs.to }}
           SW_SYMBOLS: ${{ github.event.inputs.symbols }}
+          DEBUG_SYMBOL: ${{ github.event.inputs.debug_symbol }}
           FEATURES: ${{ github.event.inputs.features }}
+          M2_LAYER: ${{ github.event.inputs.use_tops == 'true' && 'tops' || '' }}
           SHOW_FLAGS: ${{ format('{0},{1},{2}', github.event.inputs.show_losses, github.event.inputs.show_neutral, github.event.inputs.show_profits) }}
         run: python -u trades.py
       - name: Save the result file

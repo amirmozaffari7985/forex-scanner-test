@@ -30,8 +30,12 @@ on:
         description: "Add a table of numbers for each trade (for analysis)"
         type: boolean
         default: false
-      use_tops:
-        description: "Comparison: 2-minute layer counts the TOPS of the retracements (layer_m2_tops.py) instead of layer_m2.py"
+      compare:
+        description: "Run all prepared loss-fighting scenarios (scenarios.py SUITE) and print one comparison table"
+        type: boolean
+        default: false
+      lab:
+        description: "Add a table that compares trade-management rules (time stop, earlier risk-free, tighter stop) on all trades"
         type: boolean
         default: false
       debug_symbol:
@@ -84,7 +88,8 @@ jobs:
           SW_SYMBOLS: ${{ github.event.inputs.symbols }}
           DEBUG_SYMBOL: ${{ github.event.inputs.debug_symbol }}
           FEATURES: ${{ github.event.inputs.features }}
-          M2_LAYER: ${{ github.event.inputs.use_tops == 'true' && 'tops' || '' }}
+          LAB: ${{ github.event.inputs.lab }}
+          COMPARE: ${{ github.event.inputs.compare }}
           SHOW_FLAGS: ${{ format('{0},{1},{2}', github.event.inputs.show_losses, github.event.inputs.show_neutral, github.event.inputs.show_profits) }}
         run: python -u trades.py
       - name: Save the result file

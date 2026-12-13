@@ -49,9 +49,13 @@ def main():
     days = W.tehran_days(first, last)
     selected = [x.strip() for x in os.environ.get("SC_ON", "").split(",") if x.strip()]
     kwargs, desc = SCN.build(selected)
+    if os.environ.get("M2_LAYER", "").strip().lower() == "tops":   # comparison: tops of the retracements
+        import layer_m2_tops
+        S.layer_m2 = layer_m2_tops
+        desc = "لایه ۲ دقیقه: سقف‌های اصلاح (MFI روی ۱۰۰ برای فروش) - آزمایشی"
     W._DATA.update(data)
 
-    debug = []  # (day label, engine log) of the symbol asked for in DEBUG_SYMBOL
+    debug = []  # (day label, engine log, 15-minute candles with RSI) of the symbol asked for in DEBUG_SYMBOL
     rows = []   # (day label, time, name, sig, judged)
     for label, ds, de in days:
         for n in data:
@@ -60,7 +64,10 @@ def main():
                 continue
             res = S.run_engine(S.build_h2(h1), m15, S.build_m2(m1), ds, **kwargs)
             if n == os.environ.get("DEBUG_SYMBOL", "").strip().upper():
-                debug.append((label, res.log))
+                import layer_m15 as L15
+                cx = L15.prepare(m15)
+                tab = [(c.t, c.o, c.h, c.l, c.c, cx.rsi[k]) for k, c in enumerate(m15) if ds - 3 * 3600 <= c.t < de]
+                debug.append((label, res.log, tab))
             for sig in res.signals:
                 if ds <= sig.time <= de:
                     rows.append((label, sig.time, n, sig, R.judge(sig, m1, int(de), R.pip_size(n))))
@@ -99,10 +106,13 @@ def main():
     out.append(f"مجموع نتیجه با هدف ۳R و ریسک‌فری: {total:+.1f}R")
     if debug:
         out += ["", "═══ گزارش تشخیصی " + os.environ["DEBUG_SYMBOL"].upper() + " (ساعت متاتریدر، لحظه بسته شدن کندل) ═══"]
-        for label, log in debug:
+        for label, log, tab in debug:
             out.append(label.replace("-", "/") + SEP)
             for tm, kind, text in log:
                 out.append(f"{R.server_hm(tm)} {kind} {text}"[:160])
+            out.append("-- کندل‌های ۱۵ دقیقه: ساعت | بالا | پایین | بسته | RSI(2) --")
+            for tm, o, h, l, c, r in tab:
+                out.append(f"{R.server_hm(tm)} | {h:g} | {l:g} | {c:g} | " + ("-" if r is None else f"{r:.1f}"))
     if os.environ.get("FEATURES", "").lower() == "true":
         cols = ["risk", "zone", "wave", "gap", "lower", "ret", "over", "wait", "p1"]
         out += ["", "═══ جدول ویژگی‌ها (برای تحلیل) ═══", "نماد,جهت,ساعت,نتیجه,mfe,R," + ",".join(cols)]

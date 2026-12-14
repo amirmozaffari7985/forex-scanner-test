@@ -105,6 +105,14 @@ class Setup:
         self.armed = None         # armed peak (weak retracement before it)
         self.prev = None          # the peak the armed one was compared with
         self.after = None         # first candle index after the armed peak
+        self.reject = None        # why the last _signal() returned None (for the debug report only)
+        self._rej_seen = set()    # (armed peak, reason) already reported, so a reason is reported once
+        self.debug = []           # richer events for the wave debug only; the engine's normal log never sees them
+
+    def take_debug(self):
+        """The richer events (peak times, rejections) collected since the last call. Report only."""
+        out, self.debug = self.debug, []
+        return out
 
     @property
     def expires(self):
@@ -163,6 +171,7 @@ class Setup:
                 probe = (c.c if cfg["reach_mode"] == "close" else (c.h if sell else c.l))
                 if (probe >= edge) if sell else (probe <= edge):
                     events.append(("M2_DROP", f"{self.direction} retracement reached the previous peak"))
+                    self.debug.append(events[-1])
                     self.ref, self.armed, self.prev = a, None, None
             if self.armed is not None:
                 broke = c.c < a["lo"] if sell else c.c > a["hi"]
@@ -170,6 +179,10 @@ class Setup:
                     sig = self._signal(i)
                     if sig is not None:
                         return events, sig
+                    rj = self.reject                  # report only: the decision above is unchanged
+                    if rj is not None and (a["idx"], rj[0]) not in self._rej_seen:
+                        self._rej_seen.add((a["idx"], rj[0]))
+                        self.debug.append(("M2_REJECT", f"{rj[0]} value={rj[1]} cap={rj[2]} at={c.t}"))
         # 2) peak tracking
         if at_ext:
             self.run.append(i)
@@ -179,13 +192,17 @@ class Setup:
         peak = self._peak(self.run)
         self.run = []
         events.append(("M2_PEAK", f"{self.direction} peak {peak['far']}"))
+        self.debug.append(("M2_PEAK", f"{self.direction} peak {peak['far']} t={peak['t']}"))
         if self.ref is None:
             self.ref = peak
         elif self._better(peak["far"], self.ref["far"]):
             self.prev, self.armed = self.ref, peak
             self.ref = peak
             events.append(("M2_ARMED", f"{self.direction} weak retracement, range armed"))
+            self.debug.append(("M2_ARMED", f"{self.direction} weak retracement, range armed "
+                                           f"t={peak['t']} prev={self.prev['t']}"))
         else:
+            self.debug.append(("M2_STRONG", f"{self.direction} strong retracement t={peak['t']}"))
             self.ref, self.armed, self.prev = peak, None, None
         return events, None
 
@@ -193,8 +210,10 @@ class Setup:
         ctx, m2, cfg = self.ctx, self.ctx.m2, self.ctx.cfg
         c, a = m2[i], self.armed
         sell = self.direction == "SELL"
+        self.reject = None
         atr = ctx.atr[i]
         if atr is None:
+            self.reject = ("atr", None, None)
             return None
         seg = m2[a["idx"]: i + 1]
         ref = max(max(x.h for x in seg), a["hi"]) if sell else min(min(x.l for x in seg), a["lo"])
@@ -206,6 +225,7 @@ class Setup:
             stop = c.c - floor
         risk = abs(stop - c.c)
         if cfg["max_risk_atr"] and risk > cfg["max_risk_atr"] * atr:
+            self.reject = ("risk", round(risk / atr, 2), cfg["max_risk_atr"])
             return None
         feat = {"risk": risk / atr, "wait": (c.t - self.break_close) / 60.0,
                 "ret": 0.0, "over": 0.0}
@@ -222,8 +242,10 @@ class Setup:
             feat["lower"] = (self.prev["far"] - a["far"]) / atr if sell else (a["far"] - self.prev["far"]) / atr
             feat["p1"] = (self.prev["t"] - self.break_open) / 60.0
         if cfg["max_wait_min"] and feat["wait"] > cfg["max_wait_min"]:
+            self.reject = ("wait", round(feat["wait"], 1), cfg["max_wait_min"])
             return None
         if cfg["max_lower_atr"] and feat.get("lower", 0.0) > cfg["max_lower_atr"]:
+            self.reject = ("lower", round(feat["lower"], 2), cfg["max_lower_atr"])
             return None
         info = {"feat": feat, "mfi_peak": a["t"], "mfi_peak_rng": (a["lo"], a["hi"]), "signal": c.t}
         if self.prev is not None:

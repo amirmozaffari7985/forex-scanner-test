@@ -59,14 +59,25 @@ class Result:
     m2_armed: bool = False              # a 2-minute range is armed: an entry can come on the next candle
     signals: List[Signal] = field(default_factory=list)
     log: List[Tuple[int, str, str]] = field(default_factory=list)
+    # one record per H2 wave that was followed (for the debug report; the strategy never reads it):
+    # {"h2_t", "direction", "start", "carried", "events": [(time, kind, text)], "signals": [Signal],
+    #  "end": None | (time, "REPLACED")}
+    waves: List[dict] = field(default_factory=list)
+
+    def new_wave(self, direction, h2_t, start):
+        w = {"h2_t": h2_t, "direction": direction, "start": start, "carried": False,
+             "events": [], "signals": [], "end": None}
+        self.waves.append(w)
+        return w
 
 
 class Track:
     """One setup of one direction: an M15 setup and, after its break, an M2 setup."""
 
-    def __init__(self, direction, start_time, h2_t, ctx15, ctx2, res, look_from=None, now=None):
+    def __init__(self, direction, start_time, h2_t, ctx15, ctx2, res, look_from=None, now=None, wave=None):
         self.direction, self.h2_t = direction, h2_t
         self.ctx15, self.ctx2, self.res = ctx15, ctx2, res
+        self.wave = wave if wave is not None else res.new_wave(direction, h2_t, start_time)
         # look_from: the M15 layer also reads the candles from the opening of the 2-hour candle that gave the
         # direction (a tooth right before the H2 candle closed counts); they are replayed here, the ones that
         # close at `now` or later arrive live
@@ -84,6 +95,7 @@ class Track:
     def on_m15(self, idx, time_):
         for kind, text in self.m15.on_candle(idx, time_):
             self.res.log.append((time_, kind, text))
+            self.wave["events"].append((time_, kind, text))
             if kind == "M15_BREAK":
                 self.m2 = layer_m2.Setup(self.ctx2, self.direction, self.m15.break_open,
                                          self.m15.break_close, zone=self.m15.bz)
@@ -95,6 +107,10 @@ class Track:
         if self.m2 is None:
             return False
         events, sig = self.m2.on_candle(idx, time_)
+        # the wave debug gets the richer events when the layer has them; the normal log only the usual ones
+        rich = self.m2.take_debug() if hasattr(self.m2, "take_debug") else None
+        for kind, text in (events if rich is None else rich):
+            self.wave["events"].append((time_, kind, text))
         for kind, text in events:
             self.res.log.append((time_, kind, text))
             if kind in ("M2_INVALID", "M2_DONE"):   # the 2-minute layer is finished: wait for the next M15 tooth
@@ -104,9 +120,11 @@ class Track:
         if sig is None:
             return False
         info = {"h2": self.h2_t, "tooth": self.m15.tooth_t, "m15_break": self.m15.break_open, **sig["info"]}
-        self.res.signals.append(Signal(self.direction, time_, self.m15.break_close,
-                                       sig["entry"], sig["stop"], info, False))
+        signal = Signal(self.direction, time_, self.m15.break_close, sig["entry"], sig["stop"], info, False)
+        self.res.signals.append(signal)
         self.res.log.append((time_, "SIGNAL", self.direction))
+        self.wave["events"].append((time_, "SIGNAL", self.direction))
+        self.wave["signals"].append(signal)
         if not sig.get("continue"):       # a layer may keep the setup alive for a second shot
             self.m15.reset(time_)
             self.m2 = None
@@ -145,10 +163,10 @@ def run_engine(h2: List[Candle], m15: List[Candle], m2: List[Candle],
             j -= 1
         return h2[j].t
 
-    def new_track(direction, time_, h2_t, replay=False):
+    def new_track(direction, time_, h2_t, replay=False, wave=None):
         if replay:
-            return Track(direction, time_, h2_t, ctx15, ctx2, res, look_from=h2_t, now=time_)
-        return Track(direction, time_, h2_t, ctx15, ctx2, res)
+            return Track(direction, time_, h2_t, ctx15, ctx2, res, look_from=h2_t, now=time_, wave=wave)
+        return Track(direction, time_, h2_t, ctx15, ctx2, res, wave=wave)
 
     hstate = None
     hdir = None
@@ -165,6 +183,7 @@ def run_engine(h2: List[Candle], m15: List[Candle], m2: List[Candle],
             h2_t = state_candle(last_h2)
             slots[hdir] = Track(hdir, start_time, h2_t, ctx15, ctx2, res, look_from=h2_t,
                                 now=start_time if now is None else now)
+            slots[hdir].wave["carried"] = True      # this wave began before the working window
 
     for time_, prio, idx in events:
         if not started and time_ >= start_time:
@@ -178,6 +197,8 @@ def run_engine(h2: List[Candle], m15: List[Candle], m2: List[Candle],
             if st != hstate:
                 hstate = st
                 hdir = layer_h2.direction(st)
+                if slots[hdir] is not None:
+                    slots[hdir].wave["end"] = (time_, "REPLACED")   # the wave of the same direction is replaced
                 slots[hdir] = new_track(hdir, time_, state_candle(idx), replay=True)
                 res.log.append((time_, "H2_FLIP", hdir))
             continue
@@ -191,7 +212,9 @@ def run_engine(h2: List[Candle], m15: List[Candle], m2: List[Candle],
             elif tr.on_m2(idx, time_):
                 opp = "SELL" if d == "BUY" else "BUY"
                 if slots[opp] is not None:  # first signal wins
-                    slots[opp] = new_track(opp, time_, slots[opp].h2_t)
+                    wave = slots[opp].wave
+                    wave["events"].append((time_, "OPPOSITE_RESET", opp))
+                    slots[opp] = new_track(opp, time_, slots[opp].h2_t, wave=wave)
                     res.log.append((time_, "OPPOSITE_RESET", opp))
                 break
     if not started:

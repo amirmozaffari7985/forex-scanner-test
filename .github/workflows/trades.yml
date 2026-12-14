@@ -39,7 +39,7 @@ on:
         type: boolean
         default: false
       debug_symbol:
-        description: "Optional: one symbol, e.g. USDCAD - print what the engine did step by step (teeth, break, cancel)"
+        description: "Optional wave debug: one symbol, e.g. USDCAD, or ALL - for every H2 wave of each day: traded or not, and why not (settings: debug_report.py)"
         required: false
         default: ""
       symbols:

@@ -5,9 +5,9 @@ For every day and symbol it lists the H2 waves of the whole MetaTrader day (00:0
   P1: ✅  the wave ended in a trade         P2: ⛔  the wave ended without a trade (with the reason, in Persian)
 and, under each wave, the candles the three layers used (H2 / M15 / M2), the entry and the result.
 
-It only READS what the engine recorded (Result.waves); it never decides anything. Switch the run on with the
-"full_debug" tick of the "Trades list" workflow. It is added after the trade list and holds everything:
-the waves, the prices, every engine event of the day with its time, and the 15-minute candles with RSI(2).
+It only READS what the engine recorded (Result.waves); it never decides anything. This is the SHORT version for
+the trader (P1, P2 ...); switch it on with the "wave_debug" tick of the "Trades list" workflow. The long version
+for Claude is claude_debug.py. Prices, break line and direction can be switched on in SETTINGS.
 
 To personalize it: edit SETTINGS (what is shown) and REASONS (the wording of every reason) below.
 """
@@ -23,12 +23,10 @@ import report as R
 SETTINGS = {
     "only": "all",             # "all" | "trade" (waves that ended in a trade) | "no_trade"
     "show_outside": True,      # also the waves whose H2 candle closed before / after the working window
-    "show_direction": True,    # add "-> ستاپ فروش / ستاپ خرید" to the H2 line
-    "show_break": True,        # extra line: the M15 candle that broke the zone
-    "show_prices": True,       # M15 zone, entry and stop prices
+    "show_direction": False,   # add "-> ستاپ فروش / ستاپ خرید" to the H2 line
+    "show_break": False,       # extra line: the M15 candle that broke the zone
+    "show_prices": False,      # M15 zone, entry and stop prices
     "show_summary": True,      # counts and the funnel at the end
-    "show_events": True,       # every event the engine recorded for each wave, with its time
-    "show_m15_table": True,    # the 15-minute candles with RSI(2) of each day
 }
 
 REASONS = {
@@ -313,45 +311,17 @@ def summary_lines(stats: List[dict]) -> List[str]:
     return out
 
 
-def _ev_text(text: str) -> str:
-    """Turn the epoch numbers in an event text into MetaTrader times."""
-    return re.sub(r"\b(t|prev)=(\d+)", lambda m: f"{m.group(1)}={R.server_hm(int(m.group(2)))}", text)
-
-
-def events_lines(res) -> List[str]:
-    out = ["-- رویدادهای هر موج (ساعت بسته‌شدن کندل) --"]
-    for w in res.waves:
-        out.append(f"موج H2 {_arrow(w['direction'])} {R.server_hm(w['h2_t'])}" + (" (از قبل از پنجره)" if w["carried"] else ""))
-        for tm, kind, text in w["events"]:
-            out.append(f"  {R.server_hm(tm)} {kind} {_ev_text(text)}"[:170])
-    return out
-
-
-def m15_table_lines(tab) -> List[str]:
-    out = ["-- کندل‌های ۱۵ دقیقه: ساعت | بالا | پایین | بسته | RSI(2) --"]
-    for tm, o, h, l, c, r in tab:
-        out.append(f"{R.server_hm(tm)} | {h:g} | {l:g} | {c:g} | " + ("-" if r is None else f"{r:.1f}"))
-    return out
-
-
 def render(entries: List[dict], first_label: str, last_label: str, n_days: int,
            settings: Optional[dict] = None) -> List[str]:
     """The whole report. Each entry: {label, name, res, judged, ds, de, h2, tab}."""
     cfg = {**SETTINGS, **(settings or {})}
-    out = [f"🔍 دیباگ کامل {first_label} تا {last_label} ({n_days} روز کاری)",
+    out = [f"🔍 دیباگ موج‌ها {first_label} تا {last_label} ({n_days} روز کاری)",
            "ساعت‌ها به وقت متاتریدر. P ✅ = موج به معامله رسید | P ⛔ = موج بی‌معامله ماند", ""]
     stats: List[dict] = []
     for e in entries:
         lines, st = build_day(e["label"], e["name"], e["res"], e["judged"], e["ds"], e["de"], e["h2"], cfg)
         stats += st
         out += lines
-        if cfg["show_events"] or cfg["show_m15_table"]:
-            out += ["", f"═══ {e['label'].replace('-', '/')} - {e['name']} (گزارش موتور) ═══"]
-            if cfg["show_events"]:
-                out += events_lines(e["res"])
-            if cfg["show_m15_table"] and e.get("tab"):
-                out += m15_table_lines(e["tab"])
-            out.append("")
     if cfg["show_summary"]:
         out += [""] + summary_lines(stats)
     return out

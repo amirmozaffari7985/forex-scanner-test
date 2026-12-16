@@ -1,7 +1,8 @@
 """
 trades.py - offline backtest: lists EVERY trade of the chosen days in the trader's format, then the totals.
-With the "full_debug" tick it adds the full debug (every H2 wave and why it ended, prices, engine events,
-15-minute candles with RSI) after the list.
+Two ticks add debug output:
+  wave_debug    the SHORT debug (P1, P2 ...: every H2 wave and why it ended) after the list, in trades_result.txt
+  claude_debug  the LONG debug for Claude, in its own file claude_debug.txt (never sent to Telegram)
 
 It reads 1-minute CSV files (the output of dukascopy-node: timestamp in ms UTC, open, high, low, close)
 from DATA_DIR and runs the SAME engine the live scanner runs.
@@ -11,9 +12,10 @@ Environment variables
   SW_FROM, SW_TO   Tehran days "2026-09-01" (default: all data)
   SW_SYMBOLS   e.g. "EURUSD,XAUUSD" (default all five)
   SHOW_FLAGS   "losses,neutral,profits" as true/false; none true = show all trades
-  FULL_DEBUG   "true" adds the full debug
-  TG_TOKEN, TG_CHAT   if set, the trade list (not the debug) is also sent to Telegram
-Output: trades_result.txt
+  WAVE_DEBUG, CLAUDE_DEBUG   "true" switches the debug on
+  TG_TOKEN, TG_CHAT   if set, the trade list (not the debug) is also sent to Telegram; nothing is sent when
+                      CLAUDE_DEBUG is on
+Output: trades_result.txt (and claude_debug.txt)
 """
 from __future__ import annotations
 
@@ -25,9 +27,9 @@ import os
 import sys
 import time
 
+import claude_debug as CD
 import debug_report as DR
 import engine as S
-import layer_m15
 import report as R
 import scanner as SC
 
@@ -120,21 +122,25 @@ def collect(data, days, want_debug):
                 if ds <= sig.time <= de:
                     rows.append((label, sig.time, n, sig, judged[id(sig)]))
             if want_debug:
-                cx = layer_m15.prepare(m15)
-                tab = [(c.t, c.o, c.h, c.l, c.c, cx.rsi[k]) for k, c in enumerate(m15) if ds - 3 * 3600 <= c.t < de]
                 if n not in h2_full:
                     h2_full[n] = S.build_h2(data[n]["h1"])
                 debug.append({"label": label, "name": n, "res": res, "judged": judged, "ds": ds, "de": de,
-                              "h2": h2_full[n], "tab": tab})
+                              "h2": h2_full[n], "m15": m15, "m2": S.build_m2(m1), "m1": m1})
     return rows, debug
 
 
-def finish(out, telegram_lines):
-    """Print the result, save it to trades_result.txt and (if the secrets are set) send the list to Telegram."""
+def finish(out, telegram_lines, claude_lines=None):
+    """Save trades_result.txt (and claude_debug.txt); send the list to Telegram if the secrets are set and the
+    Claude debug is off."""
     text = "\n".join(out)
     print(text)
     with open("trades_result.txt", "w", encoding="utf-8") as f:
         f.write(text)
+    if claude_lines:
+        with open("claude_debug.txt", "w", encoding="utf-8") as f:
+            f.write("\n".join(claude_lines))
+        print(f"claude_debug.txt written ({len(claude_lines)} lines)")
+        return
     if os.environ.get("TG_TOKEN") and os.environ.get("TG_CHAT"):
         tg = SC.Telegram(os.environ["TG_TOKEN"], os.environ["TG_CHAT"])
         msg = ""
@@ -163,9 +169,10 @@ def main():
     first = parse_day(os.environ["SW_FROM"]) if os.environ.get("SW_FROM") else lo + 86400
     last = parse_day(os.environ["SW_TO"]) if os.environ.get("SW_TO") else hi - 86400
     days = tehran_days(first, last)
-    want_debug = os.environ.get("FULL_DEBUG", "").strip().lower() == "true"
+    want_wave = os.environ.get("WAVE_DEBUG", "").strip().lower() == "true"
+    want_claude = os.environ.get("CLAUDE_DEBUG", "").strip().lower() == "true"
 
-    rows, debug = collect(data, days, want_debug)
+    rows, debug = collect(data, days, want_wave or want_claude)
     rows.sort(key=lambda r: r[1])
 
     # which results to show (ticks): SHOW_FLAGS = "losses,neutral,profits" as true/false; none ticked = all
@@ -199,9 +206,10 @@ def main():
     out += [f"{R.NAMES[k]}: {v}" for k, v in cnt.items() if k != "OPEN" or v]
     out.append(f"مجموع نتیجه با هدف ۳R و ریسک‌فری: {total:+.1f}R")
     trade_list = list(out)
-    if debug:
-        out += ["", ""] + DR.render(debug, days[0][0].replace("-", "/"), days[-1][0].replace("-", "/"), len(days))
-    finish(out, trade_list)
+    first, last = days[0][0].replace("-", "/"), days[-1][0].replace("-", "/")
+    if want_wave:
+        out += ["", ""] + DR.render(debug, first, last, len(days))
+    finish(out, trade_list, CD.render(debug, first, last, len(days)) if want_claude else None)
 
 
 if __name__ == "__main__":

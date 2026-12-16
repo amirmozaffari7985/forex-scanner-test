@@ -3,7 +3,9 @@ name: Trades list
 # Manual run: Actions tab -> "Trades list" -> Run workflow
 # Lists every trade of the chosen days in the trader's format, then the totals.
 # Ticks: show only losses / neutral / profits (none ticked = all trades).
-# full_debug: adds the full debug after the list (every H2 wave and why it ended, prices, engine events, 15-minute RSI).
+# wave_debug:   adds the SHORT debug (P1, P2 ...) after the list, inside trades_result.txt.
+# claude_debug: writes the LONG debug for Claude into claude_debug.txt (download it from the run's Artifacts);
+#               with this tick nothing is sent to Telegram.
 on:
   workflow_dispatch:
     inputs:
@@ -31,8 +33,12 @@ on:
         description: "Show only: profitable trades (useful and excellent)"
         type: boolean
         default: false
-      full_debug:
-        description: "Add the full debug after the list"
+      wave_debug:
+        description: "Add the short debug (P1, P2 ...) after the list"
+        type: boolean
+        default: false
+      claude_debug:
+        description: "Make the long debug file for Claude (no Telegram)"
         type: boolean
         default: false
 
@@ -75,13 +81,16 @@ jobs:
           SW_FROM: ${{ github.event.inputs.from }}
           SW_TO: ${{ github.event.inputs.to }}
           SW_SYMBOLS: ${{ github.event.inputs.symbols }}
-          FULL_DEBUG: ${{ github.event.inputs.full_debug }}
+          WAVE_DEBUG: ${{ github.event.inputs.wave_debug }}
+          CLAUDE_DEBUG: ${{ github.event.inputs.claude_debug }}
           SHOW_FLAGS: ${{ format('{0},{1},{2}', github.event.inputs.show_losses, github.event.inputs.show_neutral, github.event.inputs.show_profits) }}
         run: python -u trades.py
-      - name: Save the result file
+      - name: Save the result files
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: trades-result
-          path: trades_result.txt
+          path: |
+            trades_result.txt
+            claude_debug.txt
           if-no-files-found: ignore

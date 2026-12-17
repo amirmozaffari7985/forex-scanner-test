@@ -10,7 +10,7 @@ candle by candle against the chart:
   [M15]     15-minute candles with RSI(2), tooth candidates (tS / tB) and every engine event at the moment it happened
   [M2]      2-minute candles with MFI(4) and ATR, only while a setup is in its 2-minute stage, with the peaks,
             the armed range, the drop / strong retracement, the signal and the cancel
-  [معامله]  after each entry: the stop, when 1R was reached, when the stop was hit, the best move
+  [معامله]  after each entry: the stop, when 1R was reached, when the stop was hit, the best move, the worst move against the entry before 1R, and the 1-minute price path (for offline tests)
 
 Header to search:   ######## 2026-12-14 | USDCAD
 It only READS what the engine recorded; it never decides anything. Switched on by the "claude_debug" tick.
@@ -166,9 +166,18 @@ def _after_entry(sig, m1, end, pip, digits) -> List[str]:
     best = 0.0
     moved = False
     alive = True
+    path, path_open, mae_1r, seen_1r = [], True, 0.0, False
     for c in (c for c in m1 if c.t >= sig.time and c.close_time <= end):
         fav = ((c.h - sig.entry) if sgn == 1 else (sig.entry - c.l)) / risk
         adv = ((sig.entry - c.l) if sgn == 1 else (c.h - sig.entry)) / risk
+        if path_open:                      # price path for offline tests: stops at the first touch of the original stop
+            path.append(f"{round(fav * 100)}/{round(adv * 100)}")
+            if not seen_1r:
+                mae_1r = max(mae_1r, adv)
+                if fav >= 1.0:
+                    seen_1r = True
+            if adv >= 1.0:
+                path_open = False
         if alive:
             if adv >= (-R.BE_R if moved else 1.0):
                 t_stop = c.t
@@ -183,7 +192,11 @@ def _after_entry(sig, m1, end, pip, digits) -> List[str]:
     f = lambda t: "-" if t is None else _day_hm(t)       # noqa: E731
     return [f"  ورود {_fmt(sig.entry, digits)} | حد ضرر {_fmt(sig.stop, digits)} | ریسک {risk / pip:.1f} پیپ",
             f"  به ۱R رسید: {f(t_1r)} | به ۳R رسید: {f(t_3r)} | حد ضرر (یا ریسک‌فری) خورد: {f(t_stop)}",
-            f"  بیشترین حرکت تا قبل از خوردن حد ضرر: {best:.1f}R در {f(t_best)}"]
+            f"  بیشترین حرکت تا قبل از خوردن حد ضرر: {best:.1f}R در {f(t_best)}",
+            f"  بیشترین حرکت برعکس قبل از رسیدن به ۱R: {mae_1r:.2f}R" + ("" if seen_1r else " (به ۱R نرسید)"),
+            "  مسیر (هر کندل ۱ دقیقه: بالاترین/پایین‌ترین نقطه نسبت به ورود، به صدم R، مثبت = به نفع معامله؛ "
+            "تا اولین برخورد با حد ضرر اولیه):",
+            "  " + " ".join(path)]
 
 
 def build_entry(entry: dict) -> List[str]:

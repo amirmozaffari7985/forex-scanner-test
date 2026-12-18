@@ -17,10 +17,26 @@ on:
         description: "Last day, e.g. 2026-12-14"
         required: true
         default: "2026-12-14"
-      symbols:
-        description: "Optional: only these, e.g. EURUSD,XAUUSD (empty = all five)"
-        required: false
-        default: ""
+      sym_eurusd:
+        description: "Symbol: EURUSD"
+        type: boolean
+        default: true
+      sym_usdchf:
+        description: "Symbol: USDCHF"
+        type: boolean
+        default: true
+      sym_usdcad:
+        description: "Symbol: USDCAD"
+        type: boolean
+        default: true
+      sym_eurjpy:
+        description: "Symbol: EURJPY"
+        type: boolean
+        default: true
+      sym_xauusd:
+        description: "Symbol: XAUUSD"
+        type: boolean
+        default: true
       show_losses:
         description: "Show only: losses (failed trades)"
         type: boolean
@@ -80,7 +96,11 @@ jobs:
           DATA_DIR: data
           SW_FROM: ${{ github.event.inputs.from }}
           SW_TO: ${{ github.event.inputs.to }}
-          SW_SYMBOLS: ${{ github.event.inputs.symbols }}
+          SYM_EURUSD: ${{ github.event.inputs.sym_eurusd }}
+          SYM_USDCHF: ${{ github.event.inputs.sym_usdchf }}
+          SYM_USDCAD: ${{ github.event.inputs.sym_usdcad }}
+          SYM_EURJPY: ${{ github.event.inputs.sym_eurjpy }}
+          SYM_XAUUSD: ${{ github.event.inputs.sym_xauusd }}
           WAVE_DEBUG: ${{ github.event.inputs.wave_debug }}
           CLAUDE_DEBUG: ${{ github.event.inputs.claude_debug }}
           SHOW_FLAGS: ${{ format('{0},{1},{2}', github.event.inputs.show_losses, github.event.inputs.show_neutral, github.event.inputs.show_profits) }}

@@ -4,6 +4,7 @@ name: Forex scanner
 # The later triggers (08:10, 08:40, 09:10 Tehran) are backups for when GitHub starts late or skips one;
 # they exit by themselves if a scan is already running.
 # Each run lasts at most 4 hours and starts the next one, until 21:30 Tehran time.
+# Manual runs have a tick for every symbol (the automatic daily runs scan all five).
 # Manual test: Actions tab -> "Forex scanner" -> Run workflow -> test_minutes = 10
 on:
   schedule:
@@ -33,6 +34,30 @@ on:
         description: "Internal - do not fill"
         required: false
         default: ""
+      sigs:
+        description: "Internal - do not fill"
+        required: false
+        default: ""
+      sym_eurusd:
+        description: "Scan EURUSD"
+        type: boolean
+        default: true
+      sym_usdchf:
+        description: "Scan USDCHF"
+        type: boolean
+        default: true
+      sym_usdcad:
+        description: "Scan USDCAD"
+        type: boolean
+        default: true
+      sym_eurjpy:
+        description: "Scan EURJPY"
+        type: boolean
+        default: true
+      sym_xauusd:
+        description: "Scan XAUUSD"
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -58,4 +83,10 @@ jobs:
           INPUT_COUNT: ${{ github.event.inputs.count }}
           INPUT_CREDITS: ${{ github.event.inputs.credits }}
           INPUT_SEEN: ${{ github.event.inputs.seen }}
+          INPUT_SIGS: ${{ github.event.inputs.sigs }}
+          SYM_EURUSD: ${{ github.event.inputs.sym_eurusd }}
+          SYM_USDCHF: ${{ github.event.inputs.sym_usdchf }}
+          SYM_USDCAD: ${{ github.event.inputs.sym_usdcad }}
+          SYM_EURJPY: ${{ github.event.inputs.sym_eurjpy }}
+          SYM_XAUUSD: ${{ github.event.inputs.sym_xauusd }}
         run: python -u scanner.py

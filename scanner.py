@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import calendar
 import collections
+import dataclasses
 import json
 import os
 import sys
@@ -47,9 +48,15 @@ M1_GAP_IDLE = 6 * 60      # 1-minute data is read this often while no 2-minute r
                           # (no time limit on the 2-minute stage any more, so this keeps the day inside 800 requests)
 M1_GAP_ARMED = 2 * 60     # ... and this often once a range is armed (an entry can come on the next candle)
 STATUS_BEFORE_END = 30 * 60   # the "how are the signals doing" message goes out this long before the end
-M15_HISTORY = 120
+M15_HISTORY = 480      # 5 days: waves of earlier days are followed too (one request, same cost)
 H1_HISTORY = 240       # 10 days of 1-hour candles (one request, same cost)
-M1_HISTORY = 2000
+M1_HISTORY = 3000      # 2 days of 1-minute candles
+
+
+def chosen_symbols():
+    """The symbols ticked in the workflow (SYM_EURUSD ... = "true" / "false"). Empty or none ticked = all five."""
+    pick = [(n, t) for n, t in SYMBOLS if os.environ.get("SYM_" + n, "").strip().lower() != "false"]
+    return pick or list(SYMBOLS)
 
 
 def tehran_hm(epoch):
@@ -174,12 +181,29 @@ def another_scan_running():
     return False
 
 
-def dispatch_next(origin, count, seen, credits=0):
+def pack_sigs(sigs):
+    """Every signal of the day as short JSON text, so the next shift still has it for the report."""
+    return json.dumps([[name, dataclasses.asdict(g)] for name, g in sigs.values()], separators=(",", ":"))
+
+
+def unpack_sigs(text):
+    out = {}
+    try:
+        for name, d in json.loads(text or "[]"):
+            g = S.Signal(**d)
+            out[f"{name}:{g.direction}:{g.time}"] = (name, g)
+    except Exception as e:  # noqa: BLE001
+        print("could not read the earlier signals:", e)
+    return out
+
+
+def dispatch_next(origin, count, seen, credits=0, sigs=None, names=None):
     ref = os.environ.get("GITHUB_REF_NAME", "main")
-    github_api("actions/workflows/scanner.yml/dispatches", "POST", {
-        "ref": ref,
-        "inputs": {"origin": str(origin), "count": str(count), "credits": str(int(credits)), "seen": ";".join(sorted(seen))[-30000:]},
-    })
+    inputs = {"origin": str(origin), "count": str(count), "credits": str(int(credits)),
+              "seen": ";".join(sorted(seen))[-20000:], "sigs": pack_sigs(sigs or {})[-30000:]}
+    for n, _ in SYMBOLS:       # the same ticked symbols in the next shift
+        inputs["sym_" + n.lower()] = "true" if names is None or n in names else "false"
+    github_api("actions/workflows/scanner.yml/dispatches", "POST", {"ref": ref, "inputs": inputs})
 
 
 # --------------------------------------------------------------------------
@@ -202,13 +226,14 @@ class SymState:
 
 class Scanner:
     def __init__(self, api, tg, clock, origin, day_end, shift_end, count=0, seen=None,
-                 continuation=False, test=False, symbols=SYMBOLS, day_start=None):
+                 continuation=False, test=False, symbols=SYMBOLS, day_start=None, sigs=None):
         self.api, self.tg, self.clock = api, tg, clock
+        self.sigs = dict(sigs or {})   # key -> (symbol, Signal): every signal of the day, also from earlier shifts
         self.origin, self.day_end, self.shift_end = origin, day_end, shift_end
         self.count = count
         self.seen = set(seen or [])
         self.continuation, self.test = continuation, test
-        self.day_start = day_start  # engine forgets everything before this moment
+        self.day_start = day_start  # None: waves of earlier days are followed too (nothing is forgotten)
         self.syms = [SymState(n, t) for n, t in symbols]
         self.started_msg = continuation
         self.begin = clock.time()
@@ -323,6 +348,7 @@ class Scanner:
                     print(f"[{s.name}] {tehran_hm(ev[0])} {ev[1]} {ev[2]}")
         for sig in res.signals:
             key = f"{s.name}:{sig.direction}:{sig.time}"
+            self.sigs[key] = (s.name, sig)
             if key in self.seen:
                 continue
             if sig.time <= self.origin or now - sig.time > MAX_ALERT_AGE:
@@ -389,7 +415,7 @@ class Scanner:
             self.tg.send(f"{self.tag}🏁 آزمایش تمام شد. هشدارها: {self.count}")
         elif now < self.day_end - 60:
             try:
-                dispatch_next(self.origin, self.count, self.seen, self.api.credits)
+                dispatch_next(self.origin, self.count, self.seen, self.api.credits, self.sigs, [x.name for x in self.syms])
                 print("next shift dispatched")
             except Exception as e:  # noqa: BLE001
                 print("dispatch failed:", e)
@@ -407,7 +433,11 @@ class Scanner:
         items = []
         for s in self.syms:
             res = s.result
-            sigs = [g for g in (res.signals if res else []) if lo <= g.time <= end]
+            mine = {f"{s.name}:{g.direction}:{g.time}": g for g in (res.signals if res else [])}
+            for key, (name, g) in self.sigs.items():
+                if name == s.name:
+                    mine.setdefault(key, g)
+            sigs = [g for g in mine.values() if lo <= g.time <= end]
             if not sigs:
                 continue
             if fresh and self.api.credits < DAILY_LIMIT:
@@ -452,7 +482,7 @@ def main():
 
     if test_minutes:
         end = now + float(test_minutes) * 60
-        Scanner(api, tg, clock, int(now), end, end, test=True).run()
+        Scanner(api, tg, clock, int(now), end, end, test=True, symbols=chosen_symbols()).run()
         return
 
     start, day_end = tehran_day_bounds(now)
@@ -471,9 +501,10 @@ def main():
             return
         origin = int(now)
     shift_end = min(day_end, now + SHIFT_SECONDS)
-    Scanner(api, tg, clock, origin, day_end, shift_end, day_start=start,
+    Scanner(api, tg, clock, origin, day_end, shift_end, symbols=chosen_symbols(),
             count=int(os.environ.get("INPUT_COUNT") or 0),
             seen=[x for x in os.environ.get("INPUT_SEEN", "").split(";") if x],
+            sigs=unpack_sigs(os.environ.get("INPUT_SIGS", "")),
             continuation=bool(origin_in)).run()
 
 

@@ -10,7 +10,7 @@ from DATA_DIR and runs the SAME engine the live scanner runs.
 Environment variables
   DATA_DIR     default "data"
   SW_FROM, SW_TO   Tehran days "2026-09-01" (default: all data)
-  SW_SYMBOLS   e.g. "EURUSD,XAUUSD" (default all five)
+  SYM_EURUSD ... SYM_XAUUSD   "true" / "false" (the ticks; none ticked = all five)
   SHOW_FLAGS   "losses,neutral,profits" as true/false; none true = show all trades
   WAVE_DEBUG, CLAUDE_DEBUG   "true" switches the debug on
   TG_TOKEN, TG_CHAT   if set, the trade list (not the debug) is also sent to Telegram; nothing is sent when
@@ -116,7 +116,7 @@ def collect(data, days, want_debug):
             h1, m15, m1 = slice_day(data[n], de)
             if len(m1) < 200 or not h1 or not m15:
                 continue
-            res = S.run_engine(S.build_h2(h1), m15, S.build_m2(m1), ds)
+            res = S.run_engine(S.build_h2(h1), m15, S.build_m2(m1))   # nothing is forgotten at the day start
             judged = {id(g): R.judge(g, m1, int(de), R.pip_size(n)) for g in res.signals}
             for sig in res.signals:
                 if ds <= sig.time <= de:
@@ -155,7 +155,7 @@ def finish(out, telegram_lines, claude_lines=None):
 
 def main():
     data_dir = os.environ.get("DATA_DIR", "data")
-    names = [x.strip().upper() for x in os.environ.get("SW_SYMBOLS", "").split(",") if x.strip()] or NAMES
+    names = [n for n in NAMES if os.environ.get("SYM_" + n, "").strip().lower() != "false"] or NAMES   # ticks; none = all
     data = {}
     for n in names:
         d = load_symbol(data_dir, n) if n in FILE_KEY else None

@@ -10,7 +10,7 @@ candle by candle against the chart:
   [M15]     15-minute candles with RSI(2), tooth candidates (tS / tB) and every engine event at the moment it happened
   [M2]      2-minute candles with MFI(4) and ATR, only while a setup is in its 2-minute stage, with the peaks,
             the armed range, the drop / strong retracement, the signal and the cancel
-  [معامله]  after each entry: the stop, when 1R was reached, when the stop was hit, the best move, the worst move against the entry before 1R, and the 1-minute price path (for offline tests)
+  [معامله]  after each entry: the stop, when 1R was reached, when the stop was hit, the best move, the worst move against the entry before 1R, and the 1-minute price path (high / low / close, for offline tests)
 
 Header to search:   ######## 2026-12-14 | USDCAD
 It only READS what the engine recorded; it never decides anything. Switched on by the "claude_debug" tick.
@@ -171,7 +171,8 @@ def _after_entry(sig, m1, end, pip, digits) -> List[str]:
         fav = ((c.h - sig.entry) if sgn == 1 else (sig.entry - c.l)) / risk
         adv = ((sig.entry - c.l) if sgn == 1 else (c.h - sig.entry)) / risk
         if path_open:                      # price path for offline tests: stops at the first touch of the original stop
-            path.append(f"{round(fav * 100)}/{round(adv * 100)}")
+            cls_r = sgn * (c.c - sig.entry) / risk
+            path.append(f"{round(fav * 100)}/{round(adv * 100)}/{round(cls_r * 100)}")
             if not seen_1r:
                 mae_1r = max(mae_1r, adv)
                 if fav >= 1.0:
@@ -194,7 +195,7 @@ def _after_entry(sig, m1, end, pip, digits) -> List[str]:
             f"  به ۱R رسید: {f(t_1r)} | به ۳R رسید: {f(t_3r)} | حد ضرر (یا ریسک‌فری) خورد: {f(t_stop)}",
             f"  بیشترین حرکت تا قبل از خوردن حد ضرر: {best:.1f}R در {f(t_best)}",
             f"  بیشترین حرکت برعکس قبل از رسیدن به ۱R: {mae_1r:.2f}R" + ("" if seen_1r else " (به ۱R نرسید)"),
-            "  مسیر (هر کندل ۱ دقیقه: بالاترین/پایین‌ترین نقطه نسبت به ورود، به صدم R، مثبت = به نفع معامله؛ "
+            "  مسیر (هر کندل ۱ دقیقه: بالاترین/پایین‌ترین/قیمت بسته‌شدن نسبت به ورود، به صدم R، مثبت = به نفع معامله؛ "
             "تا اولین برخورد با حد ضرر اولیه):",
             "  " + " ".join(path)]
 

@@ -110,7 +110,11 @@ def candle_lines(sig) -> List[str]:
         parts = []
         if info.get("mfi_peak1") is not None:
             parts.append(f"{_t(info['mfi_peak1'], t)} 1️⃣")
-        parts.append(f"{_t(info['mfi_peak'], t)} 2️⃣")
+        if info.get("mfi_peak_mid") is not None:
+            parts.append(f"{_t(info['mfi_peak_mid'], t)} 2️⃣")
+            parts.append(f"{_t(info['mfi_peak'], t)} 3️⃣")
+        else:
+            parts.append(f"{_t(info['mfi_peak'], t)} 2️⃣")
         lines.append("(M2) - " + " - ".join(parts))
     else:
         lines.append(f"(M2) - ▶️ {_t(t, t)}")

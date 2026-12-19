@@ -205,7 +205,7 @@ def _wave_lines(n: int, wave: dict, judged: dict, ref: int, cfg: dict) -> Tuple[
             body.append(f"M15 break: {R._t(att['break_open'], ref)}")
         if sig is not None:
             info = sig.info or {}
-            times = [info.get("mfi_peak1"), info.get("mfi_peak")]
+            times = [info.get("mfi_peak1"), info.get("mfi_peak_mid"), info.get("mfi_peak")]
         else:
             times = _m2_times(att)
         line = ""

@@ -1,25 +1,25 @@
 """
-layer_m2.py - layer 3 (2 minutes): "weak retracement after the second peak of the MFI(4)" (SELL; BUY is the mirror).
+layer_m2.py - layer 3 (2 minutes): "three retracements, the first one is the BLUE range, the next two must hold below it"
+(SELL; BUY is the mirror).
 
-Peak: the MFI(mfi_period) of the 2-minute candles touches 0 (SELL) / 100 (BUY) for one or more candles and then
-leaves it. The peak range = the most extreme candle of that stay (lowest low for SELL), with its shadows.
-There is no volume in the data, so the MFI uses volume 1 (it reaches 0/100 only when every one of the last
-mfi_period changes of the typical price went the same way, so volume would not change that anyway).
+MFI(2) on the 2-minute candles (no volume in the data: volume 1). A RETRACEMENT is counted at its top: the MFI
+touches 100 (SELL) / 0 (BUY) for one or more candles and then leaves it. Its range = the most extreme candle of
+that stay (highest high for SELL) with its shadow. Its VALLEY = the lowest low (SELL) between the end of the
+previous top and the start of this one, i.e. the base the retracement rose from.
 
-Rules (peaks are counted from the opening of the M15 break candle on):
-  1. The first peak is the reference.
-  2. Every new peak is compared with the previous one:
-       - further in the trade direction (lower for SELL): the retracement was weak -> its range is ARMED;
-       - not further (higher or equal): the retracement was strong -> the new peak becomes the reference
-         and we wait for the next peak.
-  3. While a range is armed: if the retracement reaches the range of the previous peak (its high for SELL;
-     a wick is enough, reach_mode "close" asks for a close), the armed peak is dropped, it becomes the
-     reference and we wait for the next peak.
-  4. ENTRY: a 2-minute candle closes beyond the armed range (below its low for SELL). Entry = that close.
-  5. STOP: behind the highest high (SELL) between the armed peak and the entry candle and behind the armed
-     range, plus stop_buffer_atr x ATR; never closer than min_risk_atr x ATR from the entry.
-  6. NO other limits: no time limit after the M15 break, no limit on how far peak 2 went, no risk cap.
-  7. CANCEL: made by the M15 layer (a close beyond the broken M15 zone); the engine then goes back to M15.
+Rules (retracements are counted from the opening of the M15 break candle on):
+  1. The first retracement after the M15 break gives the BLUE range: its top (the high of its most extreme candle).
+  2. Price must never go above the blue range (a wick is enough, reach_mode "close" asks for a close).
+  3. The next `holds_needed` (2) retracements must stay below the blue range: red and green.
+  4. ARMED: after the 2nd of them (green) the entry level is the valley low of that retracement.
+     If one more retracement forms before the entry, the newest one gives the level.
+  5. STRONG: if price goes above the blue range at any time, the blue range moves to the strong retracement
+     (the first retracement that completes from then on, with the highest high seen since) and the count of
+     the red and green retracements starts again from zero.
+  6. ENTRY: a 2-minute candle closes beyond the entry level (below the valley low for SELL). Entry = that close.
+  7. STOP: behind the blue range top (+ stop_buffer_atr x ATR); never closer than min_risk_atr x ATR to the entry.
+  8. CANCEL: made by the M15 layer (a close beyond the broken M15 zone); the engine then goes back to M15.
+  No time limit after the M15 break, no risk cap.
 
 To change this layer: replace this file only. Keep the names CONFIG, config, WARMUP_SECONDS, prepare, Setup.
 """
@@ -30,10 +30,11 @@ from typing import List
 from core import Candle, merged_config
 
 CONFIG = {
-    "mfi_period": 4,
-    "reach_mode": "wick",        # "wick" or "close": how the retracement "reaches" the previous peak range
+    "mfi_period": 2,
+    "holds_needed": 2,           # retracements that must stay below the blue range (red, green)
+    "reach_mode": "wick",        # "wick" or "close": how price "goes above" the blue range
     "atr_period": 14,
-    "stop_buffer_atr": 0.3,      # extra room behind the stop reference, x ATR
+    "stop_buffer_atr": 0.3,      # extra room behind the blue range top, x ATR
     "min_risk_atr": 1.0,         # the stop is never closer than this to the entry, x ATR
 }
 
@@ -45,6 +46,8 @@ def config(override=None) -> dict:
     cfg = merged_config(CONFIG, override, "M2")
     if cfg["reach_mode"] not in ("wick", "close"):
         raise ValueError("M2: reach_mode must be 'wick' or 'close'")
+    if int(cfg["holds_needed"]) < 1:
+        raise ValueError("M2: holds_needed must be at least 1")
     return cfg
 
 
@@ -92,11 +95,14 @@ class Setup:
         self.break_open, self.break_close = break_open, break_close
         self.zone = zone
         self.next = None          # next candle index to read (the candles inside the M15 break are replayed once)
-        self.run: List[int] = []  # candle indexes of the stay on 0/100 that is going on
-        self.ref = None           # reference peak
-        self.armed = None         # armed peak (weak retracement before it)
-        self.prev = None          # the peak the armed one was compared with
-        self.after = None         # first candle index after the armed peak
+        self.run: List[int] = []  # candle indexes of the stay on the retracement extreme that is going on
+        self.run_valley = None    # the valley of the retracement that is going on
+        self.val = None           # the valley being measured (lowest low for SELL) since the last top
+        self.blue = None          # blue range top (the far side of the first retracement)
+        self.blue_t = None
+        self.holds: List[dict] = []   # retracements that stayed below the blue range (red, green, ...)
+        self.level = None         # entry level (valley of the latest hold), set once armed
+        self.since = None         # after a strong retracement: the farthest price seen since
         self.debug = []           # richer events for the wave debug only; the engine's normal log never sees them
 
     def take_debug(self):
@@ -106,20 +112,24 @@ class Setup:
 
     @property
     def is_armed(self):
-        return self.armed is not None
+        return self.level is not None
 
-    # --- helpers (sell frame: "far" = the trade direction side) ---
-    def _far(self, c):
-        return c.l if self.direction == "SELL" else c.h
+    # --- helpers (sell frame: the retracement goes UP, the trade direction is DOWN) ---
+    @property
+    def sell(self):
+        return self.direction == "SELL"
 
-    def _better(self, a, b):      # a is further in the trade direction than b
-        return a < b if self.direction == "SELL" else a > b
+    def _top(self, c):            # the retracement side of a candle
+        return c.h if self.sell else c.l
 
-    def _peak(self, idx_list):
-        m2 = self.ctx.m2
-        pick = min(idx_list, key=lambda k: m2[k].l) if self.direction == "SELL" else max(idx_list, key=lambda k: m2[k].h)
-        c = m2[pick]
-        return {"idx": pick, "t": c.t, "lo": c.l, "hi": c.h, "far": self._far(c)}
+    def _base(self, c):           # the trade-direction side of a candle
+        return c.l if self.sell else c.h
+
+    def _beyond(self, a, b):      # a is further on the retracement side than b
+        return a > b if self.sell else a < b
+
+    def _farther(self, a, b):     # the more extreme of two retracement-side prices
+        return max(a, b) if self.sell else min(a, b)
 
     def on_candle(self, idx: int, time_: int):
         m2 = self.ctx.m2
@@ -141,68 +151,96 @@ class Setup:
     def _step(self, i: int):
         ctx, m2, cfg = self.ctx, self.ctx.m2, self.ctx.cfg
         c = m2[i]
-        sell = self.direction == "SELL"
         events = []
         live = c.t >= self.break_close      # entries only on candles after the M15 break closed
         m = ctx.mfi[i]
-        at_ext = m is not None and ((m <= EPS) if sell else (m >= 100.0 - EPS))
+        at_ext = m is not None and ((m >= 100.0 - EPS) if self.sell else (m <= EPS))
 
-        # 1) entry / drop checks for an armed peak (the stay on 0/100 of a new peak is handled below)
-        if self.armed is not None and live and i > self.armed["idx"]:
-            a = self.armed
-            if self.prev is not None:
-                edge = self.prev["hi"] if sell else self.prev["lo"]
-                probe = (c.c if cfg["reach_mode"] == "close" else (c.h if sell else c.l))
-                if (probe >= edge) if sell else (probe <= edge):
-                    events.append(("M2_DROP", f"{self.direction} retracement reached the previous peak"))
-                    self.debug.append(events[-1])
-                    self.ref, self.armed, self.prev = a, None, None
-            if self.armed is not None:
-                broke = c.c < a["lo"] if sell else c.c > a["hi"]
-                if broke:
-                    sig = self._signal(i)
-                    if sig is not None:
-                        return events, sig
-        # 2) peak tracking
+        # 1) price went beyond the blue range: the retracement was strong, the blue range moves on
+        if self.blue is not None:
+            probe = c.c if cfg["reach_mode"] == "close" else self._top(c)
+            if (probe >= self.blue) if self.sell else (probe <= self.blue):
+                events.append(("M2_STRONG", f"{self.direction} retracement went beyond the blue range"))
+                self.debug.append(("M2_STRONG", f"{self.direction} retracement went beyond the blue range t={c.t}"))
+                self.blue = self.blue_t = self.level = None
+                self.holds = []
+                self.since = self._top(c)
+        elif self.since is not None:
+            self.since = self._farther(self.since, self._top(c))
+
+        # 2) entry: a close beyond the valley of the latest hold
+        if self.level is not None and live:
+            sig = self._try_entry(i)
+            if sig is not None:
+                return events, sig
+
+        # 3) retracement tracking
         if at_ext:
+            if not self.run:
+                self.run_valley = self.val
+                self.val = None
             self.run.append(i)
             return events, None
-        if not self.run:
-            return events, None
-        peak = self._peak(self.run)
-        self.run = []
-        events.append(("M2_PEAK", f"{self.direction} peak {peak['far']}"))
-        self.debug.append(("M2_PEAK", f"{self.direction} peak {peak['far']} t={peak['t']}"))
-        if self.ref is None:
-            self.ref = peak
-        elif self._better(peak["far"], self.ref["far"]):
-            self.prev, self.armed = self.ref, peak
-            self.ref = peak
-            events.append(("M2_ARMED", f"{self.direction} weak retracement, range armed"))
-            self.debug.append(("M2_ARMED", f"{self.direction} weak retracement, range armed "
-                                           f"t={peak['t']} prev={self.prev['t']}"))
-        else:
-            self.debug.append(("M2_STRONG", f"{self.direction} strong retracement t={peak['t']}"))
-            self.ref, self.armed, self.prev = peak, None, None
+        if self.run:
+            events += self._complete(i)
+            self.run = []
+            self.val = None
+        b = self._base(c)
+        self.val = b if self.val is None else (min(self.val, b) if self.sell else max(self.val, b))
+        if self.level is not None and live:        # armed on this very candle: it may already break the level
+            sig = self._try_entry(i)
+            if sig is not None:
+                return events, sig
         return events, None
+
+    def _complete(self, i: int):
+        """A retracement top has just ended (the candle i is the first one off the extreme)."""
+        m2 = self.ctx.m2
+        cfg = self.ctx.cfg
+        pick = max(self.run, key=lambda k: self._top(m2[k])) if self.sell else min(self.run, key=lambda k: self._top(m2[k]))
+        pc = m2[pick]
+        valley = self.run_valley
+        if valley is None:
+            valley = min(self._base(m2[k]) for k in self.run) if self.sell else max(self._base(m2[k]) for k in self.run)
+        peak = {"idx": pick, "t": pc.t, "far": self._top(pc), "valley": valley}
+        events = [("M2_PEAK", f"{self.direction} retracement top {peak['far']}")]
+        if self.blue is None:
+            far = peak["far"] if self.since is None else self._farther(peak["far"], self.since)
+            self.blue, self.blue_t, self.since = far, pc.t, None
+            self.holds, self.level = [], None
+            self.debug.append(("M2_PEAK", f"{self.direction} retracement top {peak['far']} t={pc.t} blue"))
+            return events
+        self.holds.append(peak)
+        self.debug.append(("M2_PEAK", f"{self.direction} retracement top {peak['far']} t={pc.t} hold={len(self.holds)}"))
+        if len(self.holds) >= cfg["holds_needed"]:
+            first_time = self.level is None
+            self.level = valley
+            if first_time:
+                events.append(("M2_ARMED", f"{self.direction} retracements held below the blue range, range armed"))
+                self.debug.append(("M2_ARMED", f"{self.direction} retracements held below the blue range, range armed "
+                                               f"t={pc.t} prev={self.blue_t}"))
+        return events
+
+    def _try_entry(self, i: int):
+        c = self.ctx.m2[i]
+        broke = c.c < self.level if self.sell else c.c > self.level
+        return self._signal(i) if broke else None
 
     def _signal(self, i: int):
         ctx, m2, cfg = self.ctx, self.ctx.m2, self.ctx.cfg
-        c, a = m2[i], self.armed
-        sell = self.direction == "SELL"
+        c = m2[i]
         atr = ctx.atr[i]
         if atr is None:       # not enough candles for the ATR yet: no signal on this candle
             return None
-        seg = m2[a["idx"]: i + 1]
-        ref = max(max(x.h for x in seg), a["hi"]) if sell else min(min(x.l for x in seg), a["lo"])
-        stop = ref + cfg["stop_buffer_atr"] * atr if sell else ref - cfg["stop_buffer_atr"] * atr
-        floor = cfg["min_risk_atr"] * atr
-        if sell and stop - c.c < floor:
-            stop = c.c + floor
-        if not sell and c.c - stop < floor:
-            stop = c.c - floor
-        info = {"mfi_peak": a["t"], "mfi_peak_rng": (a["lo"], a["hi"]), "signal": c.t}
-        if self.prev is not None:
-            info["mfi_peak1"] = self.prev["t"]
-            info["mfi_peak1_rng"] = (self.prev["lo"], self.prev["hi"])
+        if self.sell:
+            stop = self.blue + cfg["stop_buffer_atr"] * atr
+            stop = max(stop, c.c + cfg["min_risk_atr"] * atr)
+        else:
+            stop = self.blue - cfg["stop_buffer_atr"] * atr
+            stop = min(stop, c.c - cfg["min_risk_atr"] * atr)
+        green = self.holds[-1]
+        info = {"mfi_peak1": self.blue_t, "mfi_peak": green["t"], "signal": c.t,
+                "mfi_peak_rng": (green["far"], self.level)}
+        if len(self.holds) >= 2:
+            info["mfi_peak_mid"] = self.holds[-2]["t"]
         return {"entry": c.c, "stop": stop, "info": info}

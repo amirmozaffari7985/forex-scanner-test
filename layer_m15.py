@@ -4,7 +4,10 @@ layer_m15.py - LAYER 2 (15-minute): the tooth, the locked zone, the break.
 Rule (BUY; SELL is the mirror): RSI(2) on Close. A "tooth" is the first candle after a correction
 that turns RSI back in the main direction (a V). Its high/low is the locked zone. A newer tooth
 moves the zone while no M15 candle has closed beyond the old zone, but only when it is HIGHER
-(SELL; lower for BUY): a lower newer tooth is ignored and the higher tooth stays (prefer_higher_tooth). When an M15 candle CLOSES beyond
+(SELL; lower for BUY): a lower newer tooth is ignored and the higher tooth stays (prefer_higher_tooth).
+THE HIGHEST TOOTH IS NEVER FORGOTTEN: it is remembered (`best`) for the whole life of this setup, which is the whole
+H2 wave. After a signal, a cancel or a finished 2-minute layer the zone is cleared, but a new tooth is accepted only
+if it is higher than the best one (SELL; lower for BUY). A new setup (new H2 wave) starts with no memory. When an M15 candle CLOSES beyond
 the zone (above it for BUY, below it for SELL) the layer is "broken" and the 2-minute layer starts.
 After the break, `cancel_closes` consecutive closes beyond the other side of the broken zone cancel the
 setup (M15_CANCEL); one small touch or a single close that comes back does not.
@@ -24,8 +27,9 @@ from indicators import rsi_mt5
 CONFIG = {
     "rsi_period": 2,
     "cancel_closes": 1,   # consecutive M15 closes beyond the far side of the zone that cancel the setup
-    "prefer_higher_tooth": True,   # a newer tooth that forms lower (SELL) / higher (BUY) than the current one
-                                   # does NOT replace it; only a tooth beyond it on the far side does
+    "prefer_higher_tooth": True,   # a newer tooth that forms lower (SELL) / higher (BUY) than the best one of this
+                                   # setup does NOT replace it (also after a signal or a cancel); only a tooth
+                                   # beyond it on the far side does. False = every newer tooth replaces the zone
 }
 
 
@@ -56,6 +60,7 @@ class Setup:
     def __init__(self, ctx: Context, direction: str, reset_time: int):
         self.ctx = ctx
         self.direction = direction
+        self.best = None          # the highest tooth zone (SELL; lowest for BUY) of this setup, never cleared by reset
         self.reset(reset_time)
 
     def reset(self, time_: int):
@@ -83,10 +88,12 @@ class Setup:
                 return [("M15_BREAK", f"{d} zone={self.bz}")]
             if is_tooth(self.ctx.rsi, idx, d):
                 new = (c.l, c.h)
-                if self.zone is not None and self.ctx.cfg["prefer_higher_tooth"] and (
-                        (d == "SELL" and new[1] <= self.zone[1]) or (d == "BUY" and new[0] >= self.zone[0])):
-                    return [("TOOTH_IGNORED", f"{d} lower tooth zone={new}, keeping {self.zone}")]
+                ref = self.best
+                if ref is not None and self.ctx.cfg["prefer_higher_tooth"] and (
+                        (d == "SELL" and new[1] <= ref[1]) or (d == "BUY" and new[0] >= ref[0])):
+                    return [("TOOTH_IGNORED", f"{d} lower tooth zone={new}, keeping {ref}")]
                 self.zone = new
+                self.best = new
                 self.zone_t = c.t
                 return [("TOOTH", f"{d} zone={self.zone}")]
             return []

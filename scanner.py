@@ -330,7 +330,8 @@ class Scanner:
         if s.m1:
             latest = s.m1[-1].t + 60
             m2 = [c for c in S.build_m2(s.m1) if c.close_time <= min(now, latest)]
-        res = S.run_engine(h2, m15, m2, self.day_start)
+        m1c = [c for c in s.m1 if c.close_time <= min(now, s.m1[-1].t + 60)] if s.m1 else []
+        res = S.run_engine(h2, m15, m2, self.day_start, m1=m1c)
         was_m2 = s.need_m1
         s.result = res
         # 1-minute data only while a setup is in its 2-minute stage

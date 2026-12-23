@@ -116,7 +116,7 @@ def collect(data, days, want_debug):
             h1, m15, m1 = slice_day(data[n], de)
             if len(m1) < 200 or not h1 or not m15:
                 continue
-            res = S.run_engine(S.build_h2(h1), m15, S.build_m2(m1))   # nothing is forgotten at the day start
+            res = S.run_engine(S.build_h2(h1), m15, S.build_m2(m1), m1=m1)   # nothing is forgotten at the day start
             judged = {id(g): R.judge(g, m1, int(de), R.pip_size(n)) for g in res.signals}
             for sig in res.signals:
                 if ds <= sig.time <= de:

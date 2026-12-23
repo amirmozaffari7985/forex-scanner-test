@@ -3,7 +3,7 @@ engine.py - the glue. It knows NO rules of its own for the three layers; it only
 
   layer_h2.py   LAYER 1  direction (MFI period 1 on 2-hour candles)
   layer_m15.py  LAYER 2  tooth, locked zone, break (RSI on 15-minute candles)
-  layer_m2.py   LAYER 3  entry and stop loss (MFI peaks on 2-minute candles)
+  layer_m2.py / layer_m2_channel.py   LAYER 3  entry and stop loss (two scenarios, picked by M2_LAYER below)
   core.py / indicators.py  candles, time, indicator formulas
 
 What the engine itself decides (general rules, not layer rules):
@@ -25,13 +25,20 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import List, Optional, Tuple
 
+import importlib
+
 import layer_h2
 import layer_m15
-import layer_m2
+
+# THE SWITCH of layer 3 (2 minutes). Change this one word to change the entry scenario; nothing else:
+#   "layer_m2"          three retracements: blue range, red and green hold, entry on the break of the floor
+#   "layer_m2_channel"  M5 channel + M1 fractal entry, stop behind the M2 envelope
+M2_LAYER = "layer_m2_channel"
+layer_m2 = importlib.import_module(M2_LAYER)
 # re-exported so the other files can keep using `import engine as S`
 from core import (H1, H2, M1, M2, M15, TEHRAN_OFFSET, Candle, _aggregate, build_m2,  # noqa: F401
                   closed_only, sofia_offset)
-from layer_m2 import WARMUP_SECONDS as M2_WARMUP_SECONDS
+M2_WARMUP_SECONDS = layer_m2.WARMUP_SECONDS
 
 build_h2 = layer_h2.build
 
@@ -129,17 +136,18 @@ class Track:
 def run_engine(h2: List[Candle], m15: List[Candle], m2: List[Candle],
                start_time: Optional[int] = None,
                h2_cfg: Optional[dict] = None, m15_cfg: Optional[dict] = None,
-               m2_cfg: Optional[dict] = None) -> Result:
+               m2_cfg: Optional[dict] = None, m1: Optional[List[Candle]] = None) -> Result:
     """Replay the whole strategy over CLOSED candles, in time order.
 
     start_time: start of the trading day (UTC epoch). Everything before it is forgotten; only the
     H2 state of the last candle closed before it is taken over.
+    m1: the 1-minute candles; used only by a layer 3 that asks for them (NEEDS_M1), ignored by the others.
     """
     res = Result()
     h2c = layer_h2.config(h2_cfg)
     states = layer_h2.states(h2, h2c)
     ctx15 = layer_m15.prepare(m15, m15_cfg)
-    ctx2 = layer_m2.prepare(m2, m2_cfg)
+    ctx2 = layer_m2.prepare(m2, m2_cfg, m1=m1) if getattr(layer_m2, "NEEDS_M1", False) else layer_m2.prepare(m2, m2_cfg)
 
     events = []
     for i, c in enumerate(h2):

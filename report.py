@@ -130,7 +130,7 @@ def trade_block(name, sig, j) -> str:
     if j["cls"] == "EXCELLENT" and j["mfe_r"] >= 6.0:   # an even bigger move: three ticks
         mark = "✅✅✅"
     head = f"{server_hm(t)} - {name} - {direction} - {mark} {_r(round(j['realized_r'], 1))}"
-    return "\n".join([head] + candle_lines(sig))
+    return "\n".join([head] + candle_lines(sig) + [f"Highest possible TP: {j['mfe_r']:.1f}R"])
 
 
 def totals_lines(items) -> List[str]:

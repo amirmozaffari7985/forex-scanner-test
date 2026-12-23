@@ -18,6 +18,7 @@ It only READS what the engine recorded; it never decides anything. Switched on b
 from __future__ import annotations
 
 import re
+from bisect import bisect_right
 from typing import Dict, List
 
 import debug_report as DR
@@ -25,7 +26,9 @@ import engine as S
 import layer_h2
 import layer_m15
 import layer_m2
+import layer_m2_channel as LC
 import report as R
+from core import _aggregate
 
 M2_PAD = 600          # seconds of extra 2-minute candles shown before the break and after the end of a stage
 M15_BEFORE = 6 * 3600  # how much before the working window the 15-minute and 2-hour tables start
@@ -156,6 +159,177 @@ def _m2_table(entry, events, digits) -> List[str]:
     return out
 
 
+_CH_CACHE: dict = {}
+POST_STOP_SECONDS = 3 * 3600
+
+
+def _channel_of(m1):
+    """The M5 channel (smoothed MA 3 of High and of Low) built from the 1-minute candles, cached per day."""
+    key = id(m1)
+    if key not in _CH_CACHE:
+        _CH_CACHE.clear()
+        m5 = _aggregate(m1, lambda t: t // 300, lambda t: (t // 300) * 300, 300)
+        _CH_CACHE[key] = ([c.close_time for c in m5], LC.smma([c.h for c in m5], 3), LC.smma([c.l for c in m5], 3), m5)
+    return _CH_CACHE[key]
+
+
+def _nature(sig, m1, end) -> List[str]:
+    """Why does a trade lose? (1) does price touch the M5 channel line again, how soon, and how far had it gone in
+    our favour before; (2) after the ORIGINAL stop was hit, did price come back and how far did it go (in R of the
+    original risk, from the entry)."""
+    risk = abs(sig.entry - sig.stop)
+    if risk <= 0:
+        return []
+    buy = sig.direction == "BUY"
+    closes, up, lo, _m5 = _channel_of(m1)
+    fav_of = (lambda c: (c.h - sig.entry) / risk) if buy else (lambda c: (sig.entry - c.l) / risk)
+    adv_of = (lambda c: (sig.entry - c.l) / risk) if buy else (lambda c: (c.h - sig.entry) / risk)
+    after = [c for c in m1 if c.t >= sig.time and c.close_time <= end]
+    fav_max = 0.0
+    touch_t = touch_fav = None
+    stop_i = None
+    for i, c in enumerate(after):
+        k = bisect_right(closes, c.t) - 1                     # the last 5-minute candle closed when this one opened
+        line = None if k < 0 else (lo[k] if buy else up[k])
+        hit = line is not None and ((c.l <= line) if buy else (c.h >= line))
+        if hit and touch_t is None:
+            touch_t, touch_fav = c.t, fav_max
+        if adv_of(c) >= 1.0:
+            stop_i = i
+            break
+        fav_max = max(fav_max, fav_of(c))
+    f = lambda t: "-" if t is None else _day_hm(t)            # noqa: E731
+    if touch_t is None:
+        l1 = "  کانال: بعد از ورود دوباره به خط کانال نخورد (تا حد ضرر یا پایان پنجره)"
+    else:
+        mins = (touch_t - sig.time) // 60
+        before = "بله" if stop_i is not None and after[stop_i].t >= touch_t else "خیر"
+        l1 = (f"  کانال: لمس دوباره خط کانال {f(touch_t)} ({mins} دقیقه بعد از ورود) | بیشترین حرکت به نفع قبل از لمس: "
+              f"{touch_fav:.2f}R | قبل از خوردن حد ضرر بود: {before}")
+    if stop_i is None:
+        return [l1, "  بعد از حد ضرر: حد ضرر نخورد"]
+    t_stop = after[stop_i].t
+    t0 = t1 = t3 = None
+    best_3h = best_end = 0.0
+    for c in m1:
+        if c.t <= t_stop or c.close_time > end:
+            continue
+        fv = fav_of(c)
+        best_end = max(best_end, fv)
+        if c.t <= t_stop + POST_STOP_SECONDS:
+            best_3h = max(best_3h, fv)
+        if fv >= 0.0 and t0 is None:
+            t0 = c.t
+        if fv >= 1.0 and t1 is None:
+            t1 = c.t
+        if fv >= 3.0 and t3 is None:
+            t3 = c.t
+    l2 = (f"  بعد از حد ضرر ({f(t_stop)}): به قیمت ورود برگشت: {f(t0)} | به ۱R رسید: {f(t1)} | به ۳R رسید: {f(t3)} | "
+          f"بیشترین حرکت به نفع تا ۳ ساعت بعد: {best_3h:.2f}R | تا پایان پنجره: {best_end:.2f}R")
+    return [l1, l2]
+
+
+def _context(sig, entry, pip, digits) -> List[str]:
+    """Everything around ONE trade of the channel scenario, so the trade can be read against the market price:
+    the entry facts, the 1-minute candles around the entry with the channel line, the 5-minute candles of the whole
+    story with both channel lines, and the price path after the stop was hit."""
+    m1, m2 = entry["m1"], entry["m2"]
+    risk = abs(sig.entry - sig.stop)
+    if risk <= 0:
+        return []
+    buy = sig.direction == "BUY"
+    closes, up, lo, m5 = _channel_of(m1)
+    info = sig.info or {}
+    f = lambda x: _fmt(x, digits)                                   # noqa: E731
+    line_of = lambda k: None if k < 0 else (lo[k] if buy else up[k])  # noqa: E731  (the line on the trade's retracement side)
+    fav_of = (lambda c: (c.h - sig.entry) / risk) if buy else (lambda c: (sig.entry - c.l) / risk)
+    adv_of = (lambda c: (sig.entry - c.l) / risk) if buy else (lambda c: (c.h - sig.entry) / risk)
+    # first 5-minute candle that closed outside the channel after the M15 break (what armed the layer)
+    brk_close = (info.get("m15_break") or 0) + 900
+    first_out = None
+    for k, c in enumerate(m5):
+        if c.t >= brk_close and c.close_time <= sig.time and line_of(k) is not None:
+            if (c.l < lo[k]) if buy else (c.h > up[k]):
+                first_out = c
+                break
+    start = first_out.t if first_out else sig.time - 1800
+    stretch = [c for c in m1 if start <= c.t < sig.time]
+    top = (min(c.l for c in stretch) if buy else max(c.h for c in stretch)) if stretch else None
+    k_in = bisect_right(closes, sig.time) - 1
+    line_in = line_of(k_in)
+    wall = atr = None
+    try:
+        key = "_lc"
+        if key not in entry:
+            entry[key] = LC.prepare(m2, None, m1)
+        cx = entry[key]
+        ci = next((i for i, c in enumerate(m2) if c.close_time == sig.time), None)
+        if ci is not None:
+            wall = cx.env_lo[ci] if buy else cx.env_up[ci]
+            atr = cx.atr[ci]
+    except Exception:                                               # the debug must never stop a backtest
+        pass
+    out = [f"  [سناریوی کانال] اولین کندل M5 بیرون از کانال: {_hm(first_out.t) if first_out else '-'} | "
+           f"قله فرکتال M1: {_hm(info['mfi_peak']) if info.get('mfi_peak') is not None else '-'} | نوک کشیدگی: {f(top)} | "
+           f"خط کانال لحظهٔ ورود: {f(line_in)} (فاصله تا ورود {abs(line_in - sig.entry) / risk:.2f}R) | "
+           f"دیوار پاکت M2: {f(wall)} | ATR(M2): {_fmt(atr, digits + 1)}" if line_in is not None else
+           "  [سناریوی کانال] (خط کانال در لحظهٔ ورود حساب نشد)"]
+    # --- walk the price after the entry: the events that mark the tables
+    marks = {}                                                      # M1 open time -> label
+    after = [c for c in m1 if c.t >= sig.time and c.close_time <= int(entry["de"])]
+    fav_max, t_stop, seen = 0.0, None, set()
+    for c in after:
+        k = bisect_right(closes, c.t) - 1
+        line = line_of(k)
+        if line is not None and "touch" not in seen and ((c.l <= line) if buy else (c.h >= line)):
+            seen.add("touch")
+            marks.setdefault(c.t, []).append(f"لمس خط کانال (حرکت به نفع قبلی {fav_max:.2f}R)")
+        if adv_of(c) >= 1.0:
+            marks.setdefault(c.t, []).append("حد ضرر اصلی")
+            t_stop = c.t
+            break
+        fav_max = max(fav_max, fav_of(c))
+        for lvl, lab in ((1.0, "۱R"), (3.0, "۳R")):
+            if lab not in seen and fav_of(c) >= lvl:
+                seen.add(lab)
+                marks.setdefault(c.t, []).append(f"رسید به {lab}")
+    if info.get("mfi_peak") is not None:
+        marks.setdefault(info["mfi_peak"], []).append("قله فرکتال")
+    marks.setdefault(sig.time - 60, []).append("کندل ورود (بسته شدنش = قیمت ورود)")
+    end_view = (t_stop + 3600) if t_stop else sig.time + 3 * 3600
+    # --- 1-minute candles: from before the fractal to 25 minutes after the entry (or the stop)
+    t_from = (info["mfi_peak"] if info.get("mfi_peak") is not None else sig.time - 600) - 300
+    t_to = min(sig.time + 1500, (t_stop + 300) if t_stop else sig.time + 1500)
+    out.append("  [M1 اطراف ورود] ساعت | باز | بالا | پایین | بسته | خط کانال | علامت")
+    for c in m1:
+        if t_from <= c.t <= t_to:
+            ln = line_of(bisect_right(closes, c.t) - 1)
+            out.append(f"  {_hm(c.t)} | {f(c.o)} | {f(c.h)} | {f(c.l)} | {f(c.c)} | {f(ln)} | {'; '.join(marks.get(c.t, []))}")
+    # --- 5-minute candles of the whole story
+    out.append("  [M5 کانال] ساعت | باز | بالا | پایین | بسته | خط بالا | خط پایین | علامت")
+    rows = 0
+    for k, c in enumerate(m5):
+        if start - 1200 <= c.t <= end_view and c.close_time <= int(entry["de"]) + 3600 and rows < 90:
+            tags = []
+            for t5, labs in marks.items():
+                if c.t <= t5 < c.t + 300:
+                    tags += labs
+            if first_out is not None and c.t == first_out.t:
+                tags.insert(0, "اولین کندل بیرون از کانال")
+            out.append(f"  {_hm(c.t)} | {f(c.o)} | {f(c.h)} | {f(c.l)} | {f(c.c)} | {f(up[k])} | {f(lo[k])} | {'; '.join(tags)}")
+            rows += 1
+    # --- the path after the original stop (R from the entry, positive = the trade's direction, up to 3 hours)
+    if t_stop is not None:
+        path = []
+        for c in m1:
+            if t_stop < c.t <= t_stop + POST_STOP_SECONDS and c.close_time <= int(entry["de"]):
+                path.append(f"{round(fav_of(c) * 100)}/{round(adv_of(c) * 100)}/{round(sig.direction == 'BUY' and (c.c - sig.entry) / risk * 100 or (sig.entry - c.c) / risk * 100)}")
+        out.append("  مسیر بعد از حد ضرر (هر کندل ۱ دقیقه تا ۳ ساعت: بالاترین/پایین‌ترین/بسته‌شدن نسبت به قیمت ورود، به صدم R، "
+                   "مثبت = در جهت معامله):")
+        out.append("  " + " ".join(path))
+    return out
+
+
 def _after_entry(sig, m1, end, pip, digits) -> List[str]:
     """What price did after the entry: when 1R, 3R and the stop were reached and the best move."""
     sgn = 1 if sig.direction == "BUY" else -1
@@ -195,6 +369,7 @@ def _after_entry(sig, m1, end, pip, digits) -> List[str]:
             f"  به ۱R رسید: {f(t_1r)} | به ۳R رسید: {f(t_3r)} | حد ضرر (یا ریسک‌فری) خورد: {f(t_stop)}",
             f"  بیشترین حرکت تا قبل از خوردن حد ضرر: {best:.1f}R در {f(t_best)}",
             f"  بیشترین حرکت برعکس قبل از رسیدن به ۱R: {mae_1r:.2f}R" + ("" if seen_1r else " (به ۱R نرسید)"),
+            *_nature(sig, m1, end),
             "  مسیر (هر کندل ۱ دقیقه: بالاترین/پایین‌ترین/قیمت بسته‌شدن نسبت به ورود، به صدم R، مثبت = به نفع معامله؛ "
             "تا اولین برخورد با حد ضرر اولیه):",
             "  " + " ".join(path)]
@@ -220,6 +395,7 @@ def build_entry(entry: dict) -> List[str]:
         out.append(f" {g.direction} کندل ورود {_hm(g.time - 120)} | نتیجه {R.NAMES[j['cls']]} | واقعی {j['realized_r']:+.1f}R "
                    f"| بیشترین حرکت {j['mfe_r']:.1f}R")
         out += _after_entry(g, entry["m1"], int(entry["de"]), pip, digits)
+        out += _context(g, entry, pip, digits)
     out.append("")
     return out
 

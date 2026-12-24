@@ -33,6 +33,12 @@ import layer_m15
 # THE SWITCH of layer 3 (2 minutes). Change this one word to change the entry scenario; nothing else:
 #   "layer_m2"          three retracements: blue range, red and green hold, entry on the break of the floor
 #   "layer_m2_channel"  M5 channel + M1 fractal entry, stop behind the M2 envelope
+# TWO SETUPS AT ONCE: one per direction (the last two H2 directions), independent of each other.
+# A signal of one direction does NOT wipe the other one (OPPOSITE_RESET off). The OLDER direction leaves only when it is
+# decisively rejected: the newer direction has already given a signal AND an M15 candle closed beyond the old best tooth
+# zone, on the cancelling side, by at least REJECT_ATR x ATR(14) of M15. None = never rejected this way.
+OPPOSITE_RESET_ON = False
+REJECT_ATR = 3.0
 M2_LAYER = "layer_m2_channel"
 layer_m2 = importlib.import_module(M2_LAYER)
 # re-exported so the other files can keep using `import engine as S`
@@ -171,9 +177,16 @@ def run_engine(h2: List[Candle], m15: List[Candle], m2: List[Candle],
             return Track(direction, time_, h2_t, ctx15, ctx2, res, look_from=h2_t, now=time_, wave=wave)
         return Track(direction, time_, h2_t, ctx15, ctx2, res, wave=wave)
 
+    atr15 = []
+    for j, c in enumerate(m15):
+        prev = m15[j - 1].c if j else c.o
+        atr15.append(max(c.h - c.l, abs(c.h - prev), abs(c.l - prev)))
+    atr15 = [None if j < 13 else sum(atr15[j - 13: j + 1]) / 14 for j in range(len(atr15))]
+
     hstate = None
     hdir = None
     slots = {"BUY": None, "SELL": None}
+    anchor = {"BUY": None, "SELL": None}   # best tooth zone of an older setup at the moment the newer direction began
     started = start_time is None
     last_h2 = None
 
@@ -200,6 +213,9 @@ def run_engine(h2: List[Candle], m15: List[Candle], m2: List[Candle],
             if st != hstate:
                 hstate = st
                 hdir = layer_h2.direction(st)
+                other = "SELL" if hdir == "BUY" else "BUY"
+                anchor[hdir] = None
+                anchor[other] = slots[other].m15.best if slots[other] is not None else None
                 if slots[hdir] is not None:
                     slots[hdir].wave["end"] = (time_, "REPLACED")   # the wave of the same direction is replaced
                 slots[hdir] = new_track(hdir, time_, state_candle(idx), replay=True)
@@ -214,12 +230,30 @@ def run_engine(h2: List[Candle], m15: List[Candle], m2: List[Candle],
                 tr.on_m15(idx, time_)
             elif tr.on_m2(idx, time_):
                 opp = "SELL" if d == "BUY" else "BUY"
-                if slots[opp] is not None:  # first signal wins
+                if OPPOSITE_RESET_ON and slots[opp] is not None:  # first signal wins (old rule, off now)
                     wave = slots[opp].wave
                     wave["events"].append((time_, "OPPOSITE_RESET", opp))
+                    old = slots[opp].m15
                     slots[opp] = new_track(opp, time_, slots[opp].h2_t, wave=wave)
+                    # the highest tooth of that wave is never forgotten: the reset clears only the M2 stage / broken
+                    # state, the best tooth (and its zone, when it was not broken yet) stays
+                    slots[opp].m15.best = old.best
+                    if not old.broken and old.zone is not None:
+                        slots[opp].m15.zone, slots[opp].m15.zone_t = old.zone, old.zone_t
                     res.log.append((time_, "OPPOSITE_RESET", opp))
                 break
+        if prio == 1 and REJECT_ATR and hdir:
+            old_d = "SELL" if hdir == "BUY" else "BUY"
+            old, new = slots[old_d], slots[hdir]
+            if old is not None and new is not None and new.wave["signals"] and anchor[old_d] is not None \
+                    and atr15[idx] is not None:
+                c, (lo, hi), room = ctx15.m15[idx], anchor[old_d], REJECT_ATR * atr15[idx]
+                if (old_d == "BUY" and c.c < lo - room) or (old_d == "SELL" and c.c > hi + room):
+                    old.wave["end"] = (time_, "REJECTED")
+                    old.wave["events"].append((time_, "OLD_REJECTED", old_d))
+                    res.log.append((time_, "OLD_REJECTED", old_d))
+                    slots[old_d] = None
+                    anchor[old_d] = None
     if not started:
         begin_day()
 

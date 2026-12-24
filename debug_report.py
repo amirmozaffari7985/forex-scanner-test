@@ -42,6 +42,7 @@ REASONS = {
     "ARMED_NO_ENTRY": "M2: محدوده آماده شد ولی ورود نیامد",
     "OPPOSITE": "سیگنال موج مخالف زودتر آمد و موج از صفر شروع شد",
     "REPLACED": "موج با موج بعدی جایگزین شد",
+    "REJECTED": "جهت جدید فعال شد و حرکت قاطع زد؛ این ستاپ قدیمی کنار رفت",
     "WINDOW_END": "تا پایان پنجره",
 }
 
@@ -165,7 +166,7 @@ def full_reason(att: dict, wave: dict, last: bool) -> Tuple[str, str]:
     if att["opposite"]:
         text += " — " + REASONS["OPPOSITE"]
     if last and not att["cancel"] and not att["opposite"]:
-        text += " — " + (REASONS["REPLACED"] if wave.get("end") else REASONS["WINDOW_END"])
+        text += " — " + (REASONS.get(wave["end"][1], REASONS["REPLACED"]) if wave.get("end") else REASONS["WINDOW_END"])
     return code, text
 
 

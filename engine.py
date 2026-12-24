@@ -241,7 +241,8 @@ def run_engine(h2: List[Candle], m15: List[Candle], m2: List[Candle],
                     if not old.broken and old.zone is not None:
                         slots[opp].m15.zone, slots[opp].m15.zone_t = old.zone, old.zone_t
                     res.log.append((time_, "OPPOSITE_RESET", opp))
-                break
+                if OPPOSITE_RESET_ON:     # independent setups: the other direction still reads this candle
+                    break
         if prio == 1 and REJECT_ATR and hdir:
             old_d = "SELL" if hdir == "BUY" else "BUY"
             old, new = slots[old_d], slots[hdir]

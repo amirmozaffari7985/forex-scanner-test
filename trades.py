@@ -197,6 +197,8 @@ def main():
     if pct:
         out.append(f"حداقل کشش از کانال: {pct}٪ اندازهٔ کندل")
     out.append("")
+    head = [x for x in out if x]
+    only_summary = os.environ.get("SUMMARY_ONLY", "").strip().lower() == "true"   # Telegram gets only the final summary
     day = None
     for label, _, n, sig, j in rows:
         if label != day:
@@ -207,11 +209,12 @@ def main():
     cnt = {k: sum(1 for r in rows if r[4]["cls"] == k) for k in R.NAMES}
     total = sum(r[4]["realized_r"] for r in rows)
     buys = sum(1 for r in rows if r[3].direction == "BUY")
+    mark = len(out) + 1
     out += ["", "═══ جمع‌بندی ═══", f"معامله‌های نمایش‌داده‌شده: {len(rows)}"
                     + (f" از کل {all_count}" if want else "") + f" (خرید {buys} | فروش {len(rows) - buys})"]
     out += [f"{R.NAMES[k]}: {v}" for k, v in cnt.items() if k != "OPEN" or v]
     out.append(f"مجموع نتیجه با هدف ۳R و ریسک‌فری: {total:+.1f}R")
-    trade_list = list(out)
+    trade_list = (head + [""] + out[mark:]) if only_summary else list(out)   # the file keeps the full list either way
     first, last = days[0][0].replace("-", "/"), days[-1][0].replace("-", "/")
     if want_wave:
         out += ["", ""] + DR.render(debug, first, last, len(days))

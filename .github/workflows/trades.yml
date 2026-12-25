@@ -37,6 +37,10 @@ on:
         description: "Symbol: XAUUSD"
         type: boolean
         default: true
+      min_out_pct:
+        description: "M2 layer: minimum stretch out of the channel, percent of the candle size (empty = 10)"
+        required: false
+        default: ""
       show_losses:
         description: "Show only: losses (failed trades)"
         type: boolean
@@ -101,6 +105,7 @@ jobs:
           SYM_USDCAD: ${{ github.event.inputs.sym_usdcad }}
           SYM_EURJPY: ${{ github.event.inputs.sym_eurjpy }}
           SYM_XAUUSD: ${{ github.event.inputs.sym_xauusd }}
+          M2_MIN_OUT_PCT: ${{ github.event.inputs.min_out_pct }}
           WAVE_DEBUG: ${{ github.event.inputs.wave_debug }}
           CLAUDE_DEBUG: ${{ github.event.inputs.claude_debug }}
           SHOW_FLAGS: ${{ format('{0},{1},{2}', github.event.inputs.show_losses, github.event.inputs.show_neutral, github.event.inputs.show_profits) }}

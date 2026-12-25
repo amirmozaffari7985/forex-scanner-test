@@ -27,6 +27,7 @@ import layer_h2
 import layer_m15
 import layer_m2
 import layer_m2_channel as LC
+import layer_m2_retest as LR
 import report as R
 from core import _aggregate
 
@@ -252,6 +253,9 @@ def _context(sig, entry, pip, digits) -> List[str]:
             if (c.l < lo[k]) if buy else (c.h > up[k]):
                 first_out = c
                 break
+    new = "arm_pct" in info                                          # the "second look" layer (layer_m2_retest)
+    if new:
+        first_out = next((c for c in m5 if c.t == info.get("mfi_peak1")), first_out)
     start = first_out.t if first_out else sig.time - 1800
     stretch = [c for c in m1 if start <= c.t < sig.time]
     top = (min(c.l for c in stretch) if buy else max(c.h for c in stretch)) if stretch else None
@@ -269,7 +273,12 @@ def _context(sig, entry, pip, digits) -> List[str]:
             atr = cx.atr[ci]
     except Exception:                                               # the debug must never stop a backtest
         pass
-    out = [f"  [سناریوی کانال] اولین کندل M5 بیرون از کانال: {_hm(first_out.t) if first_out else '-'} | "
+    if new:
+        out = [f"  [سناریوی دومین نگاه] کندل M5 مسلح‌کننده: {_hm(first_out.t) if first_out else '-'} (کشش {info['arm_pct']}٪ از اندازهٔ کندل) | "
+               f"نوک: {f(info.get('top'))} | کندل باند M2: {_hm(info['mfi_peak'])} | باند: {f(info.get('band_high'))} - {f(info.get('band_low'))} | "
+               f"دیوار پاکت M2: {f(wall)} | ATR(M2): {_fmt(atr, digits + 1)}"]
+    else:
+      out = [f"  [سناریوی کانال] اولین کندل M5 بیرون از کانال: {_hm(first_out.t) if first_out else '-'} | "
            f"قله فرکتال M1: {_hm(info['mfi_peak']) if info.get('mfi_peak') is not None else '-'} | نوک کشیدگی: {f(top)} | "
            f"خط کانال لحظهٔ ورود: {f(line_in)} (فاصله تا ورود {abs(line_in - sig.entry) / risk:.2f}R) | "
            f"دیوار پاکت M2: {f(wall)} | ATR(M2): {_fmt(atr, digits + 1)}" if line_in is not None else
@@ -294,17 +303,35 @@ def _context(sig, entry, pip, digits) -> List[str]:
                 seen.add(lab)
                 marks.setdefault(c.t, []).append(f"رسید به {lab}")
     if info.get("mfi_peak") is not None:
-        marks.setdefault(info["mfi_peak"], []).append("قله فرکتال")
+        marks.setdefault(info["mfi_peak"], []).append("کندل باند M2" if new else "قله فرکتال")
     marks.setdefault(sig.time - 60, []).append("کندل ورود (بسته شدنش = قیمت ورود)")
     end_view = (t_stop + 3600) if t_stop else sig.time + 3 * 3600
     # --- 1-minute candles: from before the fractal to 25 minutes after the entry (or the stop)
     t_from = (info["mfi_peak"] if info.get("mfi_peak") is not None else sig.time - 600) - 300
+    if new and info.get("mfi_peak1") is not None:
+        t_from = info["mfi_peak1"] - 300
     t_to = min(sig.time + 1500, (t_stop + 300) if t_stop else sig.time + 1500)
     out.append("  [M1 اطراف ورود] ساعت | باز | بالا | پایین | بسته | خط کانال | علامت")
     for c in m1:
         if t_from <= c.t <= t_to:
             ln = line_of(bisect_right(closes, c.t) - 1)
             out.append(f"  {_hm(c.t)} | {f(c.o)} | {f(c.h)} | {f(c.l)} | {f(c.c)} | {f(ln)} | {'; '.join(marks.get(c.t, []))}")
+    if new:
+        try:
+            if "_lr" not in entry:
+                entry["_lr"] = LR.prepare(m2, None, m1)
+            lr = entry["_lr"]
+            out.append("  [M2 کانال] ساعت | باز | بالا | پایین | بسته | خط بالا | خط پایین | علامت")
+            for k, c in enumerate(m2):
+                if t_from <= c.t <= t_to:
+                    tag = []
+                    if c.t == info.get("mfi_peak"):
+                        tag.append("کندل باند")
+                    if c.t == info.get("signal"):
+                        tag.append("کندل ورود M2")
+                    out.append(f"  {_hm(c.t)} | {f(c.o)} | {f(c.h)} | {f(c.l)} | {f(c.c)} | {f(lr.up2[k])} | {f(lr.lo2[k])} | {'; '.join(tag)}")
+        except Exception:                                           # the debug must never stop a backtest
+            pass
     # --- 5-minute candles of the whole story
     out.append("  [M5 کانال] ساعت | باز | بالا | پایین | بسته | خط بالا | خط پایین | علامت")
     rows = 0

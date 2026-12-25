@@ -11,6 +11,8 @@ if it is higher than the best one (SELL; lower for BUY). A new setup (new H2 wav
 the zone (above it for BUY, below it for SELL) the layer is "broken" and the 2-minute layer starts.
 After the break, `cancel_closes` consecutive closes beyond the other side of the broken zone cancel the
 setup (M15_CANCEL); one small touch or a single close that comes back does not.
+A CANCEL DOES NOT KILL THE DIRECTION: the cancelled tooth is still the best one, so it becomes the watched zone again
+(price may come back through it and break it a second time); a better tooth that forms later replaces it as usual.
 
 To change this layer: replace this file only. Keep the names `CONFIG`, `config`, `prepare`, `Setup`.
 Setup.on_candle(idx, time_) returns a list of (event, text); events the engine understands:
@@ -60,6 +62,7 @@ class Setup:
     def __init__(self, ctx: Context, direction: str, reset_time: int):
         self.ctx = ctx
         self.direction = direction
+        self.best_t = None        # open time of that tooth candle
         self.best = None          # the highest tooth zone (SELL; lowest for BUY) of this setup, never cleared by reset
         self.reset(reset_time)
 
@@ -94,12 +97,15 @@ class Setup:
                     return [("TOOTH_IGNORED", f"{d} lower tooth zone={new}, keeping {ref}")]
                 self.zone = new
                 self.best = new
-                self.zone_t = c.t
+                self.best_t = self.zone_t = c.t
                 return [("TOOTH", f"{d} zone={self.zone}")]
             return []
         out = (d == "BUY" and c.c < self.bz[0]) or (d == "SELL" and c.c > self.bz[1])
         self.beyond = self.beyond + 1 if out else 0
         if self.beyond >= self.ctx.cfg["cancel_closes"]:
             self.reset(time_)
+            # the cancel does not kill the direction: the cancelled tooth is still the best one and is watched again
+            # (price may come back through it); a better tooth that forms later replaces it as usual
+            self.zone, self.zone_t = self.best, self.best_t
             return [("M15_CANCEL", d)]
         return []

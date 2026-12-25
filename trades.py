@@ -154,6 +154,9 @@ def finish(out, telegram_lines, claude_lines=None):
 
 
 def main():
+    pct = os.environ.get("M2_MIN_OUT_PCT", "").strip()      # minimum stretch (percent of the candle size) for the M2 layer
+    if pct:
+        S.M2_OVERRIDE = {"min_out_pct": float(pct)}
     data_dir = os.environ.get("DATA_DIR", "data")
     names = [n for n in NAMES if os.environ.get("SYM_" + n, "").strip().lower() != "false"] or NAMES   # ticks; none = all
     data = {}
@@ -190,7 +193,10 @@ def main():
 
     out = [f"📈 بک‌تست {days[0][0]} تا {days[-1][0]} ({len(days)} روز کاری)",
            ("نمایش: فقط " + " و ".join(want_names)) if want else "نمایش: همه معامله‌ها",
-           "ساعت‌ها به وقت متاتریدر (کندل ورود). R = برابر ریسک.", ""]
+           "ساعت‌ها به وقت متاتریدر (کندل ورود). R = برابر ریسک."]
+    if pct:
+        out.append(f"حداقل کشش از کانال: {pct}٪ اندازهٔ کندل")
+    out.append("")
     day = None
     for label, _, n, sig, j in rows:
         if label != day:

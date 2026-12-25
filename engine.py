@@ -39,7 +39,7 @@ import layer_m15
 # zone, on the cancelling side, by at least REJECT_ATR x ATR(14) of M15. None = never rejected this way.
 OPPOSITE_RESET_ON = False
 REJECT_ATR = 3.0
-M2_LAYER = "layer_m2_channel"
+M2_LAYER = "layer_m2_retest"     # "layer_m2_channel" = enter at the top of the retracement, "layer_m2" = three retracements
 layer_m2 = importlib.import_module(M2_LAYER)
 # re-exported so the other files can keep using `import engine as S`
 from core import (H1, H2, M1, M2, M15, TEHRAN_OFFSET, Candle, _aggregate, build_m2,  # noqa: F401
@@ -139,6 +139,9 @@ class Track:
         return True
 
 
+M2_OVERRIDE: dict = {}      # settings for the M2 layer set from outside (the backtest sets min_out_pct here); {} = layer defaults
+
+
 def run_engine(h2: List[Candle], m15: List[Candle], m2: List[Candle],
                start_time: Optional[int] = None,
                h2_cfg: Optional[dict] = None, m15_cfg: Optional[dict] = None,
@@ -153,6 +156,8 @@ def run_engine(h2: List[Candle], m15: List[Candle], m2: List[Candle],
     h2c = layer_h2.config(h2_cfg)
     states = layer_h2.states(h2, h2c)
     ctx15 = layer_m15.prepare(m15, m15_cfg)
+    if m2_cfg is None and M2_OVERRIDE:
+        m2_cfg = M2_OVERRIDE
     ctx2 = layer_m2.prepare(m2, m2_cfg, m1=m1) if getattr(layer_m2, "NEEDS_M1", False) else layer_m2.prepare(m2, m2_cfg)
 
     events = []

@@ -17,10 +17,13 @@ Rules:
      confirmed 1-minute FRACTAL (a high above the two candles before it and the two after it: the peak is made),
      and the 1-minute candle that has just closed must be back INSIDE the channel (its close below the upper line).
      Entry = that close. Entries are checked on the 2-minute closes only (the same time grid as the engine).
-  4. STOP: behind the envelope wall or behind the stretch top, whichever is farther (the wall is where price must
+  4. CHASE FILTER: no entry when the 2-minute close is already max_chase_atr x ATR beyond the close chase_candles
+     candles earlier (price has just run away from the top). The stretch is dropped, nothing is taken, and the
+     layer waits for the next 5-minute candle that closes outside the channel.
+  5. STOP: behind the envelope wall or behind the stretch top, whichever is farther (the wall is where price must
      not go; the stretch top is a safety if price was already beyond the wall), + stop_buffer_atr x ATR(2-minute);
      never closer than min_risk_atr x ATR to the entry.
-  5. CANCEL: made by the M15 layer (a close beyond the broken M15 zone). The engine then waits for the next M15 break,
+  6. CANCEL: made by the M15 layer (a close beyond the broken M15 zone). The engine then waits for the next M15 break,
      on the same tooth or a better one, and the M5 channel is watched again from zero.
   One trade per setup: after the entry the engine waits for the next M15 break.
 
@@ -46,6 +49,9 @@ CONFIG = {
     "atr_period": 14,            # ATR on the 2-minute candles
     "stop_buffer_atr": 0.3,      # extra room behind the wall, x ATR
     "min_risk_atr": 1.0,         # the stop is never closer than this to the entry, x ATR
+    "max_chase_atr": None,       # CHASE FILTER (OFF by default; 1.5 was the value that looked useful): no entry if price already moved this much (x ATR) in the trade
+                                 # direction over the last chase_candles 2-minute candles; None = filter off
+    "chase_candles": 3,
 }
 
 WARMUP_SECONDS = 240 * 60    # 1-minute history needed before the M15 break (the smoothed envelope needs time to settle)
@@ -189,6 +195,14 @@ class Setup:
         if atr is None or wall is None:
             return None
         cfg = ctx.cfg
+        lim, nc = cfg["max_chase_atr"], int(cfg["chase_candles"])
+        if lim is not None and idx >= nc:
+            run = (ctx.m2[idx - nc].c - ctx.m2[idx].c) if sell else (ctx.m2[idx].c - ctx.m2[idx - nc].c)
+            if run >= lim * atr:
+                self.debug.append(("M2_DROP", f"{self.direction} price already ran {run / atr:.1f} ATR in {nc * 2} minutes, "
+                                              f"stretch dropped t={peak_t}"))
+                self.first_out, self.armed, self.seen_fractal = None, False, None
+                return None
         top = m1[j].h if sell else m1[j].l
         if sell:
             stop = max(wall, top) + cfg["stop_buffer_atr"] * atr

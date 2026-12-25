@@ -44,9 +44,10 @@ RATE_PER_MIN = 7          # free plan allows 8
 DAILY_LIMIT = 800         # free plan allows 800 requests a day
 DAILY_WARN = 700          # warn the trader here
 CREDIT_RESERVE = 40       # kept for the status message and the end-of-day report (about 10 requests)
-M1_GAP_IDLE = 6 * 60      # 1-minute data is read this often while no 2-minute range is armed
-                          # (no time limit on the 2-minute stage any more, so this keeps the day inside 800 requests)
-M1_GAP_ARMED = 2 * 60     # ... and this often once a range is armed (an entry can come on the next candle)
+M1_GAP_IDLE = 6 * 60      # 1-minute data is read this often while a setup is in its 2-minute stage but no M5 candle has
+                          # stretched yet (the stage has no time limit, so this keeps the day inside 800 requests)
+M1_GAP_ARMED = 4 * 60     # ... and this often once an M5 candle has armed the setup: one request brings two 2-minute
+                          # candles (every pair), the entry can come on any of them
 STATUS_BEFORE_END = 30 * 60   # the "how are the signals doing" message goes out this long before the end
 M15_HISTORY = 480      # 5 days: waves of earlier days are followed too (one request, same cost)
 H1_HISTORY = 240       # 10 days of 1-hour candles (one request, same cost)

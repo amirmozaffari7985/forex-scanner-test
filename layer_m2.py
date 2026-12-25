@@ -11,8 +11,11 @@ Rules (retracements are counted from the opening of the M15 break candle on):
   1. The first retracement after the M15 break gives the BLUE range: its top (the high of its most extreme candle).
   2. Price must never go above the blue range (a wick is enough, reach_mode "close" asks for a close).
   3. The next `holds_needed` (2) retracements must stay below the blue range: red and green.
-  4. ARMED: after the 2nd of them (green) the entry level is the valley low of that retracement.
-     If one more retracement forms before the entry, the newest one gives the level.
+     A new retracement counts only after the MFI went back to the other end (0 for SELL) since the previous
+     top. If it did not, the new top is the same retracement going on: it is merged into the previous one.
+  4. ARMED: after the 2nd of them (green) the entry level is the lowest of the valley lows of the last two
+     retracements (red, green): if the green one is weaker and its floor is higher, the floor of the red one
+     is the level (BUY: the highest of the valley highs). A further retracement shifts the pair by one.
   5. STRONG: if price goes above the blue range at any time, the blue range moves to the strong retracement
      (the first retracement that completes from then on, with the highest high seen since) and the count of
      the red and green retracements starts again from zero.
@@ -103,6 +106,7 @@ class Setup:
         self.holds: List[dict] = []   # retracements that stayed below the blue range (red, green, ...)
         self.level = None         # entry level (valley of the latest hold), set once armed
         self.since = None         # after a strong retracement: the farthest price seen since
+        self.touched = False      # the MFI has been at the other end (0 for SELL) since the last retracement top
         self.debug = []           # richer events for the wave debug only; the engine's normal log never sees them
 
     def take_debug(self):
@@ -155,6 +159,8 @@ class Setup:
         live = c.t >= self.break_close      # entries only on candles after the M15 break closed
         m = ctx.mfi[i]
         at_ext = m is not None and ((m >= 100.0 - EPS) if self.sell else (m <= EPS))
+        if m is not None and ((m <= EPS) if self.sell else (m >= 100.0 - EPS)):
+            self.touched = True
 
         # 1) price went beyond the blue range: the retracement was strong, the blue range moves on
         if self.blue is not None:
@@ -208,13 +214,28 @@ class Setup:
             far = peak["far"] if self.since is None else self._farther(peak["far"], self.since)
             self.blue, self.blue_t, self.since = far, pc.t, None
             self.holds, self.level = [], None
+            self.touched = False
             self.debug.append(("M2_PEAK", f"{self.direction} retracement top {peak['far']} t={pc.t} blue"))
             return events
+        if not self.touched:
+            # the MFI never went back to the other end: this top is the same retracement still going on
+            events = []
+            if not self.holds:
+                if self._beyond(peak["far"], self.blue):
+                    self.blue, self.blue_t = peak["far"], pc.t
+            else:
+                last = self.holds[-1]
+                if self._beyond(peak["far"], last["far"]):
+                    last["far"], last["t"] = peak["far"], pc.t
+            self.debug.append(("M2_MERGED", f"{self.direction} top without a return to the other end, same retracement t={pc.t}"))
+            return events
+        self.touched = False
         self.holds.append(peak)
         self.debug.append(("M2_PEAK", f"{self.direction} retracement top {peak['far']} t={pc.t} hold={len(self.holds)}"))
         if len(self.holds) >= cfg["holds_needed"]:
             first_time = self.level is None
-            self.level = valley
+            valleys = [h["valley"] for h in self.holds[-cfg["holds_needed"]:]]
+            self.level = min(valleys) if self.sell else max(valleys)
             if first_time:
                 events.append(("M2_ARMED", f"{self.direction} retracements held below the blue range, range armed"))
                 self.debug.append(("M2_ARMED", f"{self.direction} retracements held below the blue range, range armed "

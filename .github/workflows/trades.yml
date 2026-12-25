@@ -53,6 +53,10 @@ on:
         description: "Show only: profitable trades (useful and excellent)"
         type: boolean
         default: false
+      summary_only:
+        description: "Telegram: send only the final summary (no list); the full list stays in the result file"
+        type: boolean
+        default: false
       wave_debug:
         description: "Add the short debug (P1, P2 ...) after the list"
         type: boolean
@@ -106,6 +110,7 @@ jobs:
           SYM_EURJPY: ${{ github.event.inputs.sym_eurjpy }}
           SYM_XAUUSD: ${{ github.event.inputs.sym_xauusd }}
           M2_MIN_OUT_PCT: ${{ github.event.inputs.min_out_pct }}
+          SUMMARY_ONLY: ${{ github.event.inputs.summary_only }}
           WAVE_DEBUG: ${{ github.event.inputs.wave_debug }}
           CLAUDE_DEBUG: ${{ github.event.inputs.claude_debug }}
           SHOW_FLAGS: ${{ format('{0},{1},{2}', github.event.inputs.show_losses, github.event.inputs.show_neutral, github.event.inputs.show_profits) }}

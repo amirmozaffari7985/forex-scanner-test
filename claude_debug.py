@@ -28,6 +28,7 @@ import layer_m15
 import layer_m2
 import layer_m2_channel as LC
 import layer_m2_retest as LR
+import layer_m2_impulse as LI
 import report as R
 from core import _aggregate
 
@@ -230,6 +231,43 @@ def _nature(sig, m1, end) -> List[str]:
     return [l1, l2]
 
 
+def _context_impulse(sig, entry, digits, risk) -> List[str]:
+    """The trade of the envelope-impulse test: the range, the 2-minute candles with the envelope, and the path after
+    the stop (same path format as the other scenarios)."""
+    m1, m2 = entry["m1"], entry["m2"]
+    info = sig.info
+    buy = sig.direction == "BUY"
+    f = lambda x: _fmt(x, digits)                                   # noqa: E731
+    fav_of = (lambda c: (c.h - sig.entry) / risk) if buy else (lambda c: (sig.entry - c.l) / risk)
+    adv_of = (lambda c: (sig.entry - c.l) / risk) if buy else (lambda c: (c.h - sig.entry) / risk)
+    cx = LI.prepare(m2, None)
+    out = [f"  [سناریوی کندل فشار] کندل فشار: {_hm(info['mfi_peak1'])} | برگشت به داخل محدوده: {_hm(info['mfi_peak'])} | "
+           f"محدوده: {f(info['range_high'])} - {f(info['range_low'])} | کندل ورود: {_hm(info['signal'])}"]
+    out.append("  [M2] ساعت | باز | بالا | پایین | بسته | پاکت بالا | پاکت پایین | علامت")
+    t_from, t_to = info["mfi_peak1"] - 600, sig.time + 1200
+    for k, c in enumerate(m2):
+        if t_from <= c.t <= t_to:
+            tag = [lab for t, lab in ((info["mfi_peak1"], "کندل فشار"), (info["mfi_peak"], "برگشت به داخل"),
+                                      (info["signal"], "کندل ورود")) if c.t == t]
+            out.append(f"  {_hm(c.t)} | {f(c.o)} | {f(c.h)} | {f(c.l)} | {f(c.c)} | {f(cx.env_up[k])} | "
+                       f"{f(cx.env_lo[k])} | {'; '.join(tag)}")
+    t_stop = None
+    for c in m1:
+        if c.t >= sig.time and c.close_time <= int(entry["de"]) and adv_of(c) >= 1.0:
+            t_stop = c.t
+            break
+    if t_stop is not None:
+        path = []
+        for c in m1:
+            if t_stop < c.t <= t_stop + POST_STOP_SECONDS and c.close_time <= int(entry["de"]):
+                path.append(f"{round(fav_of(c) * 100)}/{round(adv_of(c) * 100)}/"
+                            f"{round((c.c - sig.entry) / risk * 100 * (1 if buy else -1))}")
+        out.append("  مسیر بعد از حد ضرر (هر کندل ۱ دقیقه تا ۳ ساعت: بالاترین/پایین‌ترین/بسته‌شدن نسبت به قیمت ورود، به صدم R، "
+                   "مثبت = در جهت معامله):")
+        out.append("  " + " ".join(path))
+    return out
+
+
 def _context(sig, entry, pip, digits) -> List[str]:
     """Everything around ONE trade of the channel scenario, so the trade can be read against the market price:
     the entry facts, the 1-minute candles around the entry with the channel line, the 5-minute candles of the whole
@@ -238,6 +276,8 @@ def _context(sig, entry, pip, digits) -> List[str]:
     risk = abs(sig.entry - sig.stop)
     if risk <= 0:
         return []
+    if "range_high" in (sig.info or {}):                            # the quick-test layer (layer_m2_impulse)
+        return _context_impulse(sig, entry, digits, risk)
     buy = sig.direction == "BUY"
     closes, up, lo, m5 = _channel_of(m1)
     info = sig.info or {}

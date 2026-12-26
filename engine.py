@@ -39,7 +39,7 @@ import layer_m15
 # zone, on the cancelling side, by at least REJECT_ATR x ATR(14) of M15. None = never rejected this way.
 OPPOSITE_RESET_ON = False
 REJECT_ATR = 3.0
-M2_LAYER = "layer_m2_retest"     # "layer_m2_channel" = enter at the top of the retracement, "layer_m2" = three retracements
+M2_LAYER = "layer_m2_impulse"     # quick test; back to "layer_m2_retest" (second look), "layer_m2_channel" or "layer_m2"
 layer_m2 = importlib.import_module(M2_LAYER)
 # re-exported so the other files can keep using `import engine as S`
 from core import (H1, H2, M1, M2, M15, TEHRAN_OFFSET, Candle, _aggregate, build_m2,  # noqa: F401

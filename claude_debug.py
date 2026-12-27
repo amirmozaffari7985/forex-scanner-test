@@ -29,6 +29,7 @@ import layer_m2
 import layer_m2_channel as LC
 import layer_m2_retest as LR
 import layer_m2_impulse as LI
+from indicators import rsi_mt5
 import report as R
 from core import _aggregate
 
@@ -251,21 +252,51 @@ def _context_impulse(sig, entry, digits, risk) -> List[str]:
                                       (info["signal"], "کندل ورود")) if c.t == t]
             out.append(f"  {_hm(c.t)} | {f(c.o)} | {f(c.h)} | {f(c.l)} | {f(c.c)} | {f(cx.env_up[k])} | "
                        f"{f(cx.env_lo[k])} | {'; '.join(tag)}")
+    return out + _stop_path(sig, entry, risk)
+
+
+def _stop_path(sig, entry, risk) -> List[str]:
+    """The price path after the ORIGINAL stop was hit (1-minute candles, up to 3 hours): highest / lowest / close against the
+    entry price, in hundredths of R, positive = the trade direction. Empty when the stop was not hit."""
+    m1 = entry["m1"]
+    buy = sig.direction == "BUY"
+    fav_of = (lambda c: (c.h - sig.entry) / risk) if buy else (lambda c: (sig.entry - c.l) / risk)
+    adv_of = (lambda c: (sig.entry - c.l) / risk) if buy else (lambda c: (c.h - sig.entry) / risk)
     t_stop = None
     for c in m1:
         if c.t >= sig.time and c.close_time <= int(entry["de"]) and adv_of(c) >= 1.0:
             t_stop = c.t
             break
-    if t_stop is not None:
-        path = []
-        for c in m1:
-            if t_stop < c.t <= t_stop + POST_STOP_SECONDS and c.close_time <= int(entry["de"]):
-                path.append(f"{round(fav_of(c) * 100)}/{round(adv_of(c) * 100)}/"
-                            f"{round((c.c - sig.entry) / risk * 100 * (1 if buy else -1))}")
-        out.append("  مسیر بعد از حد ضرر (هر کندل ۱ دقیقه تا ۳ ساعت: بالاترین/پایین‌ترین/بسته‌شدن نسبت به قیمت ورود، به صدم R، "
-                   "مثبت = در جهت معامله):")
-        out.append("  " + " ".join(path))
-    return out
+    if t_stop is None:
+        return []
+    path = []
+    for c in m1:
+        if t_stop < c.t <= t_stop + POST_STOP_SECONDS and c.close_time <= int(entry["de"]):
+            path.append(f"{round(fav_of(c) * 100)}/{round(adv_of(c) * 100)}/"
+                        f"{round((c.c - sig.entry) / risk * 100 * (1 if buy else -1))}")
+    return ["  مسیر بعد از حد ضرر (هر کندل ۱ دقیقه تا ۳ ساعت: بالاترین/پایین‌ترین/بسته‌شدن نسبت به قیمت ورود، به صدم R، "
+            "مثبت = در جهت معامله):", "  " + " ".join(path)]
+
+
+def _context_twoteeth(sig, entry, digits, risk) -> List[str]:
+    """The trade of the two-teeth scenario: the zones, the 2-minute candles with the RSI, and the path after the stop."""
+    m2 = entry["m2"]
+    info = sig.info
+    f = lambda x: _fmt(x, digits)                                   # noqa: E731
+    rsi = rsi_mt5([c.c for c in m2], 2)
+    out = [f"  [سناریوی دو دندانه] کندل اصلاحی M15 (شروع M2): {_hm(info['m15_retrace'])} | دندانه ۱ M2: {_hm(info['mfi_peak1'])} "
+           f"محدوده {f(info['zone1_high'])} - {f(info['zone1_low'])} | دندانه ۲ M2: {_hm(info['mfi_peak'])} "
+           f"محدوده {f(info['zone2_high'])} - {f(info['zone2_low'])} | کندل ورود: {_hm(info['signal'])}",
+           "  [M2] ساعت | باز | بالا | پایین | بسته | RSI | علامت"]
+    t_from, t_to = info["m15_retrace"] - 300, sig.time + 1200
+    first_after = next((c.t for c in m2 if c.t >= info["m15_retrace"] + 900), None)    # M2 starts when the M15 candle has closed
+    for k, c in enumerate(m2):
+        if t_from <= c.t <= t_to:
+            tag = [lab for t, lab in ((first_after, "اولین کندل M2 بعد از کندل اصلاحی M15"),
+                                      (info["mfi_peak1"], "دندانه ۱"), (info["mfi_peak"], "دندانه ۲"),
+                                      (info["signal"], "کندل ورود")) if c.t == t]
+            out.append(f"  {_hm(c.t)} | {f(c.o)} | {f(c.h)} | {f(c.l)} | {f(c.c)} | {_fmt(rsi[k], 0)} | {'; '.join(tag)}")
+    return out + _stop_path(sig, entry, risk)
 
 
 def _context(sig, entry, pip, digits) -> List[str]:
@@ -278,6 +309,8 @@ def _context(sig, entry, pip, digits) -> List[str]:
         return []
     if "range_high" in (sig.info or {}):                            # the quick-test layer (layer_m2_impulse)
         return _context_impulse(sig, entry, digits, risk)
+    if "zone2_high" in (sig.info or {}):                            # the two-teeth layer (layer_m2_twoteeth)
+        return _context_twoteeth(sig, entry, digits, risk)
     buy = sig.direction == "BUY"
     closes, up, lo, m5 = _channel_of(m1)
     info = sig.info or {}

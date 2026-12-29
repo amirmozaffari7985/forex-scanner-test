@@ -123,4 +123,5 @@ jobs:
           path: |
             trades_result.txt
             claude_debug.txt
+            LionsGate_trades.csv
           if-no-files-found: ignore

@@ -299,6 +299,26 @@ def _context_twoteeth(sig, entry, digits, risk) -> List[str]:
     return out + _stop_path(sig, entry, risk)
 
 
+def _context_neartop(sig, entry, digits, risk) -> List[str]:
+    """The trade of the near-the-top scenario: the top, the 2-minute candles with the RSI, and the path after the stop."""
+    m2 = entry["m2"]
+    info = sig.info
+    f = lambda x: _fmt(x, digits)                                   # noqa: E731
+    rsi = rsi_mt5([c.c for c in m2], 2)
+    out = [f"  [سناریوی ورود نزدیک بالا] کندل اصلاحی M15 (شروع M2): {_hm(info['m15_retrace'])} | کندل بالای ریتریسمنت: "
+           f"{_hm(info['top_t'])} قیمت {f(info['top_extreme'])} | RSI حدی: {_hm(info['extreme_t'])} | کندل ورود: {_hm(info['signal'])}",
+           "  [M2] ساعت | باز | بالا | پایین | بسته | RSI | علامت"]
+    t_from, t_to = info["m15_retrace"] - 300, sig.time + 1200
+    first_after = next((c.t for c in m2 if c.t >= info["m15_retrace"] + 900), None)
+    for k, c in enumerate(m2):
+        if t_from <= c.t <= t_to:
+            tag = [lab for t, lab in ((first_after, "اولین کندل M2 بعد از کندل اصلاحی M15"),
+                                      (info["top_t"], "بالای ریتریسمنت"), (info["extreme_t"], "RSI حدی"),
+                                      (info["signal"], "کندل ورود")) if c.t == t]
+            out.append(f"  {_hm(c.t)} | {f(c.o)} | {f(c.h)} | {f(c.l)} | {f(c.c)} | {_fmt(rsi[k], 0)} | {'; '.join(tag)}")
+    return out + _stop_path(sig, entry, risk)
+
+
 def _context(sig, entry, pip, digits) -> List[str]:
     """Everything around ONE trade of the channel scenario, so the trade can be read against the market price:
     the entry facts, the 1-minute candles around the entry with the channel line, the 5-minute candles of the whole
@@ -309,6 +329,8 @@ def _context(sig, entry, pip, digits) -> List[str]:
         return []
     if "range_high" in (sig.info or {}):                            # the quick-test layer (layer_m2_impulse)
         return _context_impulse(sig, entry, digits, risk)
+    if "top_extreme" in (sig.info or {}):                           # the near-the-top layer (layer_m2_neartop)
+        return _context_neartop(sig, entry, digits, risk)
     if "zone2_high" in (sig.info or {}):                            # the two-teeth layer (layer_m2_twoteeth)
         return _context_twoteeth(sig, entry, digits, risk)
     buy = sig.direction == "BUY"

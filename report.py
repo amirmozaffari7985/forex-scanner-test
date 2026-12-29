@@ -105,11 +105,7 @@ def candle_lines(sig) -> List[str]:
     info = sig.info or {}
     t = info.get("signal", sig.time)
     h2_arrow = "↘️" if sig.direction == "BUY" else "↗️"   # the finished H2 candle = the current trend
-    if info.get("m15_retrace") is not None:   # the two-teeth scenario: the broken tooth and the retracement tooth
-        m15 = f"(M15) - شکست {_t(info.get('tooth'), t)} - اصلاح {_t(info['m15_retrace'], t)}"
-    else:
-        m15 = f"(M15) - {_t(info.get('tooth'), t)}"
-    lines = [f"(H2) - {h2_arrow} {_t(info.get('h2'), t)}", m15]
+    lines = [f"(H2) - {h2_arrow} {_t(info.get('h2'), t)}", f"(M15) - {_t(info.get('tooth'), t)}"]
     if info.get("mfi_peak") is not None:
         parts = []
         if info.get("mfi_peak1") is not None:

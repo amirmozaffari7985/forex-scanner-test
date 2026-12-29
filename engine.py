@@ -39,9 +39,8 @@ import layer_m15
 # zone, on the cancelling side, by at least REJECT_ATR x ATR(14) of M15. None = never rejected this way.
 OPPOSITE_RESET_ON = False
 REJECT_ATR = 3.0
-M2_LAYER = "layer_m2_neartop"   # "layer_m2_twoteeth", "layer_m2_impulse", "layer_m2_retest" (second look), "layer_m2_channel", "layer_m2"
+M2_LAYER = "layer_m2"        # the two-failed-retracements scenario (blue range, red and green); others: "layer_m2_impulse", "layer_m2_retest", "layer_m2_channel"
 layer_m2 = importlib.import_module(M2_LAYER)
-M15_RETRACE = getattr(layer_m2, "M15_RETRACE", False)   # True: layer 3 starts only after the first M15 retracement tooth
 # re-exported so the other files can keep using `import engine as S`
 from core import (H1, H2, M1, M2, M15, TEHRAN_OFFSET, Candle, _aggregate, build_m2,  # noqa: F401
                   closed_only, sofia_offset)
@@ -105,12 +104,9 @@ class Track:
         for kind, text in self.m15.on_candle(idx, time_):
             self.res.log.append((time_, kind, text))
             self.wave["events"].append((time_, kind, text))
-            if kind == "M15_BREAK" and not M15_RETRACE:
+            if kind == "M15_BREAK":
                 self.m2 = layer_m2.Setup(self.ctx2, self.direction, self.m15.break_open,
                                          self.m15.break_close, zone=self.m15.bz)
-            elif kind == "M15_RETRACE":       # the first tooth of the retracement after the break closed
-                self.m2 = layer_m2.Setup(self.ctx2, self.direction, self.m15.retrace_open,
-                                         self.m15.retrace_close, zone=self.m15.bz)
             elif kind == "M15_CANCEL":
                 self.m2 = None
 
@@ -159,8 +155,6 @@ def run_engine(h2: List[Candle], m15: List[Candle], m2: List[Candle],
     res = Result()
     h2c = layer_h2.config(h2_cfg)
     states = layer_h2.states(h2, h2c)
-    if M15_RETRACE:
-        m15_cfg = {**(m15_cfg or {}), "retrace_tooth": True}
     ctx15 = layer_m15.prepare(m15, m15_cfg)
     if m2_cfg is None and M2_OVERRIDE:
         m2_cfg = M2_OVERRIDE

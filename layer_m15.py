@@ -11,11 +11,6 @@ if it is higher than the best one (SELL; lower for BUY). A new setup (new H2 wav
 the zone (above it for BUY, below it for SELL) the layer is "broken" and the 2-minute layer starts.
 After the break, `cancel_closes` consecutive closes beyond the other side of the broken zone cancel the
 setup (M15_CANCEL); one small touch or a single close that comes back does not.
-OPTION retrace_tooth (off by default; the engine switches it on for a layer 3 that asks for it, M15_RETRACE = True):
-after the break the 2-minute layer does NOT start at once. The M15 layer waits for the first tooth of the retracement
-(the same V rule, on a candle that opens after the break candle closed). When that candle closes the event
-"M15_RETRACE" is sent, and only then the 2-minute layer starts (the tooth candle is the "direction" of the 2-minute layer,
-like an H2 candle is for this layer). The cancel rule stays active the whole time.
 A CANCEL DOES NOT KILL THE DIRECTION: the cancelled tooth is still the best one, so it becomes the watched zone again
 (price may come back through it and break it a second time); a better tooth that forms later replaces it as usual.
 
@@ -37,7 +32,6 @@ CONFIG = {
     "prefer_higher_tooth": True,   # a newer tooth that forms lower (SELL) / higher (BUY) than the best one of this
                                    # setup does NOT replace it (also after a signal or a cancel); only a tooth
                                    # beyond it on the far side does. False = every newer tooth replaces the zone
-    "retrace_tooth": False,        # True = after the break wait for the first retracement tooth (see above)
 }
 
 
@@ -79,8 +73,6 @@ class Setup:
         self.zone_t = self.tooth_t = None
         self.break_open = self.break_close = 0
         self.beyond = 0
-        self.retraced = False
-        self.retrace_open = self.retrace_close = 0
 
     def on_candle(self, idx: int, time_: int):
         c = self.ctx.m15[idx]
@@ -116,9 +108,4 @@ class Setup:
             # (price may come back through it); a better tooth that forms later replaces it as usual
             self.zone, self.zone_t = self.best, self.best_t
             return [("M15_CANCEL", d)]
-        if (self.ctx.cfg["retrace_tooth"] and not self.retraced and c.t >= self.break_close
-                and is_tooth(self.ctx.rsi, idx, d)):
-            self.retraced = True
-            self.retrace_open, self.retrace_close = c.t, time_
-            return [("M15_RETRACE", f"{d} tooth candle={c.t}")]
         return []

@@ -30,6 +30,7 @@ import time
 import claude_debug as CD
 import debug_report as DR
 import engine as S
+import lionsgate_export as LG
 import report as R
 import scanner as SC
 
@@ -190,6 +191,11 @@ def main():
     all_count = len(rows)
     if want:
         rows = [r for r in rows if r[4]["cls"] in want]
+
+    try:                                                    # the file for the MetaTrader indicator Lions Gate
+        print(f"LionsGate_trades.csv: {LG.write_csv(rows, data, days)} trades")
+    except Exception as e:                                  # it must never stop the backtest
+        print("WARNING: LionsGate_trades.csv was not written:", e)
 
     out = [f"📈 بک‌تست {days[0][0]} تا {days[-1][0]} ({len(days)} روز کاری)",
            ("نمایش: فقط " + " و ".join(want_names)) if want else "نمایش: همه معامله‌ها",

@@ -29,6 +29,7 @@ import layer_m2
 import layer_m2_channel as LC
 import layer_m2_retest as LR
 import layer_m2_impulse as LI
+from indicators import rsi_mt5
 import report as R
 from core import _aggregate
 
@@ -277,6 +278,67 @@ def _stop_path(sig, entry, risk) -> List[str]:
             "مثبت = در جهت معامله):", "  " + " ".join(path)]
 
 
+def _context_twoteeth(sig, entry, digits, risk) -> List[str]:
+    """The trade of the two-teeth scenario: the zones, the 2-minute candles with the RSI, and the path after the stop."""
+    m2 = entry["m2"]
+    info = sig.info
+    f = lambda x: _fmt(x, digits)                                   # noqa: E731
+    rsi = rsi_mt5([c.c for c in m2], 2)
+    out = [f"  [سناریوی دو دندانه] کندل اصلاحی M15 (شروع M2): {_hm(info['m15_retrace'])} | دندانه ۱ M2: {_hm(info['mfi_peak1'])} "
+           f"محدوده {f(info['zone1_high'])} - {f(info['zone1_low'])} | دندانه ۲ M2: {_hm(info['mfi_peak'])} "
+           f"محدوده {f(info['zone2_high'])} - {f(info['zone2_low'])} | کندل ورود: {_hm(info['signal'])}",
+           "  [M2] ساعت | باز | بالا | پایین | بسته | RSI | علامت"]
+    t_from, t_to = info["m15_retrace"] - 300, sig.time + 1200
+    first_after = next((c.t for c in m2 if c.t >= info["m15_retrace"] + 900), None)    # M2 starts when the M15 candle has closed
+    for k, c in enumerate(m2):
+        if t_from <= c.t <= t_to:
+            tag = [lab for t, lab in ((first_after, "اولین کندل M2 بعد از کندل اصلاحی M15"),
+                                      (info["mfi_peak1"], "دندانه ۱"), (info["mfi_peak"], "دندانه ۲"),
+                                      (info["signal"], "کندل ورود")) if c.t == t]
+            out.append(f"  {_hm(c.t)} | {f(c.o)} | {f(c.h)} | {f(c.l)} | {f(c.c)} | {_fmt(rsi[k], 0)} | {'; '.join(tag)}")
+    return out + _stop_path(sig, entry, risk)
+
+
+def _context_neartop(sig, entry, digits, risk) -> List[str]:
+    """The trade of the near-the-top scenario: the top, the 2-minute candles with the RSI, and the path after the stop."""
+    m2 = entry["m2"]
+    info = sig.info
+    f = lambda x: _fmt(x, digits)                                   # noqa: E731
+    rsi = rsi_mt5([c.c for c in m2], 2)
+    out = [f"  [سناریوی ورود نزدیک بالا] کندل اصلاحی M15 (شروع M2): {_hm(info['m15_retrace'])} | کندل بالای ریتریسمنت: "
+           f"{_hm(info['top_t'])} قیمت {f(info['top_extreme'])} | RSI حدی: {_hm(info['extreme_t'])} | کندل ورود: {_hm(info['signal'])}",
+           "  [M2] ساعت | باز | بالا | پایین | بسته | RSI | علامت"]
+    t_from, t_to = info["m15_retrace"] - 300, sig.time + 1200
+    first_after = next((c.t for c in m2 if c.t >= info["m15_retrace"] + 900), None)
+    for k, c in enumerate(m2):
+        if t_from <= c.t <= t_to:
+            tag = [lab for t, lab in ((first_after, "اولین کندل M2 بعد از کندل اصلاحی M15"),
+                                      (info["top_t"], "بالای ریتریسمنت"), (info["extreme_t"], "RSI حدی"),
+                                      (info["signal"], "کندل ورود")) if c.t == t]
+            out.append(f"  {_hm(c.t)} | {f(c.o)} | {f(c.h)} | {f(c.l)} | {f(c.c)} | {_fmt(rsi[k], 0)} | {'; '.join(tag)}")
+    return out + _stop_path(sig, entry, risk)
+
+
+def _context_stoch(sig, entry, digits, risk) -> List[str]:
+    """The trade of the Stochastic scenario: the zone, the 2-minute candles with the %K, and the path after the stop."""
+    import layer_m2_stoch as LS
+    m2 = entry["m2"]
+    info = sig.info
+    f = lambda x: _fmt(x, digits)                                   # noqa: E731
+    kk = LS.stoch_k(m2, int(LS.CONFIG["stoch_period"]))
+    out = [f"  [سناریوی استوکاستیک] کندل ناحیه (پایین‌ترین/بالاترین کندل برخورد): {_hm(info['mfi_peak1'])} محدوده "
+           f"{f(info['stoch_zone_high'])} - {f(info['stoch_zone_low'])} | کندل بلند شدن از خط: {_hm(info['mfi_peak'])} | "
+           f"بالاترین/پایین‌ترین قیمت پشت حد ضرر: {f(info['top'])} | کندل ورود: {_hm(info['signal'])}",
+           "  [M2] ساعت | باز | بالا | پایین | بسته | %K | علامت"]
+    t_from, t_to = info["mfi_peak1"] - 1200, sig.time + 1200
+    for i, c in enumerate(m2):
+        if t_from <= c.t <= t_to:
+            tag = [lab for t, lab in ((info["mfi_peak1"], "کندل ناحیه"), (info["mfi_peak"], "بلند شدن از خط"),
+                                      (info["signal"], "کندل ورود")) if c.t == t]
+            out.append(f"  {_hm(c.t)} | {f(c.o)} | {f(c.h)} | {f(c.l)} | {f(c.c)} | {_fmt(kk[i], 0)} | {'; '.join(tag)}")
+    return out + _stop_path(sig, entry, risk)
+
+
 def _context(sig, entry, pip, digits) -> List[str]:
     """Everything around ONE trade of the channel scenario, so the trade can be read against the market price:
     the entry facts, the 1-minute candles around the entry with the channel line, the 5-minute candles of the whole
@@ -287,6 +349,12 @@ def _context(sig, entry, pip, digits) -> List[str]:
         return []
     if "range_high" in (sig.info or {}):                            # the quick-test layer (layer_m2_impulse)
         return _context_impulse(sig, entry, digits, risk)
+    if "stoch_zone_high" in (sig.info or {}):                       # the Stochastic layer (layer_m2_stoch)
+        return _context_stoch(sig, entry, digits, risk)
+    if "top_extreme" in (sig.info or {}):                           # the near-the-top layer (layer_m2_neartop)
+        return _context_neartop(sig, entry, digits, risk)
+    if "zone2_high" in (sig.info or {}):                            # the two-teeth layer (layer_m2_twoteeth)
+        return _context_twoteeth(sig, entry, digits, risk)
     buy = sig.direction == "BUY"
     closes, up, lo, m5 = _channel_of(m1)
     info = sig.info or {}

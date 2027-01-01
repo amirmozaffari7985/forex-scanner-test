@@ -15,7 +15,7 @@ Environment variables
   WAVE_DEBUG, CLAUDE_DEBUG   "true" switches the debug on
   ANALYSIS_EXPORT   "true" writes the analysis_* files for Claude's fixed analysis (see analysis_export.py);
   DATA_PACK         "true" (with ANALYSIS_EXPORT) also writes market_data.zip, the 1-minute data
-  TG_TOKEN, TG_CHAT   if set, the trade list (not the debug) is also sent to Telegram; nothing is sent when
+  TG_TOKEN, TG_CHAT   if set, the trade list (not the debug) is also sent to Telegram; nothing is sent when analysis_export is on or when
                       CLAUDE_DEBUG is on
 Output: trades_result.txt (and claude_debug.txt)
 """
@@ -144,6 +144,9 @@ def finish(out, telegram_lines, claude_lines=None):
         with open("claude_debug.txt", "w", encoding="utf-8") as f:
             f.write("\n".join(claude_lines))
         print(f"claude_debug.txt written ({len(claude_lines)} lines)")
+        return
+    if os.environ.get("ANALYSIS_EXPORT", "").strip().lower() == "true":
+        print("analysis_export is on: nothing is sent to Telegram")
         return
     if os.environ.get("TG_TOKEN") and os.environ.get("TG_CHAT"):
         tg = SC.Telegram(os.environ["TG_TOKEN"], os.environ["TG_CHAT"])

@@ -13,6 +13,8 @@ Environment variables
   SYM_EURUSD ... SYM_XAUUSD   "true" / "false" (the ticks; none ticked = all five)
   SHOW_FLAGS   "losses,neutral,profits" as true/false; none true = show all trades
   WAVE_DEBUG, CLAUDE_DEBUG   "true" switches the debug on
+  ANALYSIS_EXPORT   "true" writes the analysis_* files for Claude's fixed analysis (see analysis_export.py);
+  DATA_PACK         "true" (with ANALYSIS_EXPORT) also writes market_data.zip, the 1-minute data
   TG_TOKEN, TG_CHAT   if set, the trade list (not the debug) is also sent to Telegram; nothing is sent when
                       CLAUDE_DEBUG is on
 Output: trades_result.txt (and claude_debug.txt)
@@ -27,6 +29,7 @@ import os
 import sys
 import time
 
+import analysis_export as AE
 import claude_debug as CD
 import debug_report as DR
 import engine as S
@@ -189,6 +192,7 @@ def main():
             want |= classes
             want_names.append(label)
     all_count = len(rows)
+    rows_all = list(rows)                                   # the analysis files always hold ALL trades
     if want:
         rows = [r for r in rows if r[4]["cls"] in want]
 
@@ -196,6 +200,16 @@ def main():
         print(f"LionsGate_trades.csv: {LG.write_csv(rows, data, days)} trades")
     except Exception as e:                                  # it must never stop the backtest
         print("WARNING: LionsGate_trades.csv was not written:", e)
+
+    if os.environ.get("ANALYSIS_EXPORT", "").strip().lower() == "true":     # the data files for Claude's fixed analysis
+        try:
+            print(AE.write_all(rows_all, data, days, names, data_dir=data_dir,
+                               pack=os.environ.get("DATA_PACK", "").strip().lower() == "true",
+                               extra={"M2_MIN_OUT_PCT": pct or "(layer default)"}, file_key=FILE_KEY))
+        except Exception as e:                              # it must never stop the backtest
+            import traceback
+            traceback.print_exc()
+            print("WARNING: the analysis files were not written:", e)
 
     out = [f"📈 بک‌تست {days[0][0]} تا {days[-1][0]} ({len(days)} روز کاری)",
            ("نمایش: فقط " + " و ".join(want_names)) if want else "نمایش: همه معامله‌ها",

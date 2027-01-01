@@ -339,6 +339,25 @@ def _context_stoch(sig, entry, digits, risk) -> List[str]:
     return out + _stop_path(sig, entry, risk)
 
 
+def _context_flip(sig, entry, digits, risk) -> List[str]:
+    """The trade of the MFI jump scenario: the reference candle, the 2-minute candles around it and the path after the stop."""
+    import layer_m2_mfi as LM
+    m2 = entry["m2"]
+    info = sig.info
+    f = lambda x: _fmt(x, digits)                                   # noqa: E731
+    st = LM.mfi1_states(m2)
+    out = [f"  [سناریوی کندل جهش MFI] اولین کندل مرجع: {_hm(info['mfi_peak1'])} | آخرین کندل مرجع: {_hm(info['mfi_peak'])} محدوده "
+           f"{f(info['flip_ref_high'])} - {f(info['flip_ref_low'])} | تعداد جابه‌جایی مرجع: {info['flip_moves']} | "
+           f"بالاترین/پایین‌ترین قیمت پشت حد ضرر: {f(info['top'])} | کندل ورود: {_hm(info['signal'])}",
+           "  [M2] ساعت | باز | بالا | پایین | بسته | MFI | علامت"]
+    t_from, t_to = info["mfi_peak"] - 1200, sig.time + 1200
+    for i, c in enumerate(m2):
+        if t_from <= c.t <= t_to:
+            tag = [lab for t, lab in ((info["mfi_peak"], "کندل مرجع"), (info["signal"], "کندل ورود")) if c.t == t]
+            out.append(f"  {_hm(c.t)} | {f(c.o)} | {f(c.h)} | {f(c.l)} | {f(c.c)} | {_fmt(st[i], 0)} | {'; '.join(tag)}")
+    return out + _stop_path(sig, entry, risk)
+
+
 def _context(sig, entry, pip, digits) -> List[str]:
     """Everything around ONE trade of the channel scenario, so the trade can be read against the market price:
     the entry facts, the 1-minute candles around the entry with the channel line, the 5-minute candles of the whole
@@ -349,6 +368,8 @@ def _context(sig, entry, pip, digits) -> List[str]:
         return []
     if "range_high" in (sig.info or {}):                            # the quick-test layer (layer_m2_impulse)
         return _context_impulse(sig, entry, digits, risk)
+    if "flip_ref_high" in (sig.info or {}):                         # the MFI jump layer (layer_m2_mfi)
+        return _context_flip(sig, entry, digits, risk)
     if "stoch_zone_high" in (sig.info or {}):                       # the Stochastic layer (layer_m2_stoch)
         return _context_stoch(sig, entry, digits, risk)
     if "top_extreme" in (sig.info or {}):                           # the near-the-top layer (layer_m2_neartop)

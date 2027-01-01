@@ -39,7 +39,7 @@ import layer_m15
 # zone, on the cancelling side, by at least REJECT_ATR x ATR(14) of M15. None = never rejected this way.
 OPPOSITE_RESET_ON = False
 REJECT_ATR = 3.0
-M2_LAYER = "layer_m2"   # "layer_m2_neartop", "layer_m2_twoteeth", "layer_m2_impulse", "layer_m2_retest" (second look), "layer_m2_channel", "layer_m2"
+M2_LAYER = "layer_m2_mfi"   # "layer_m2", "layer_m2_neartop", "layer_m2_twoteeth", "layer_m2_impulse", "layer_m2_retest" (second look), "layer_m2_channel", "layer_m2"
 layer_m2 = importlib.import_module(M2_LAYER)
 M15_RETRACE = getattr(layer_m2, "M15_RETRACE", False)   # True: layer 3 starts only after the first M15 retracement tooth
 # re-exported so the other files can keep using `import engine as S`
@@ -131,7 +131,7 @@ class Track:
                 return False
         if sig is None:
             return False
-        info = {"h2": self.h2_t, "tooth": self.m15.tooth_t, "m15_break": self.m15.break_open, **sig["info"]}
+        info = {"h2": self.h2_t, "tooth": self.m15.tooth_t, "m15_break": self.m15.break_open, "m15_zone": self.m15.bz, **sig["info"]}
         signal = Signal(self.direction, time_, self.m15.break_close, sig["entry"], sig["stop"], info)
         self.res.signals.append(signal)
         self.res.log.append((time_, "SIGNAL", self.direction))

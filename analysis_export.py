@@ -43,7 +43,7 @@ COLS = ["id", "symbol", "day", "direction", "entry_epoch", "entry_time", "hour",
         "cls", "trade", "r", "mfe_r", "end_r",
         "min_h2_to_entry", "min_break_to_entry", "min_m2stage_to_entry",
         "tooth_zone_atr", "h2_range_atr", "m15_max_range_atr4", "m15_last_range_atr", "m2_max_range_atr30",
-        "m2_wick_frac30", "m2_flips30", "m2_big_candles30", "stretch_atr"]
+        "m2_wick_frac30", "m2_flips30", "m2_big_candles30", "stretch_atr", "entry_vs_zone_atr15"]
 
 
 def _t(t):
@@ -100,6 +100,15 @@ def _features(sig, ctx):
     # the M15 tooth zone, the H2 candle that gave the direction
     i, c = _at(ctx.t_m15, ctx.m15, info.get("tooth"))
     f["tooth_zone_atr"] = round((c.h - c.l) / ctx.atr15[i], 3) if c is not None and ctx.atr15[i] else ""
+    # entry price against the edge of the broken M15 zone, in M15 ATR: positive = beyond the edge in the trade direction
+    zone = info.get("m15_zone")
+    ib, _cb = _at(ctx.t_m15, ctx.m15, info.get("m15_break"))
+    if zone and ib is not None and ctx.atr15[ib]:
+        edge = zone[0] if sig.direction == "SELL" else zone[1]
+        dist = (edge - sig.entry) if sig.direction == "SELL" else (sig.entry - edge)
+        f["entry_vs_zone_atr15"] = round(dist / ctx.atr15[ib], 3)
+    else:
+        f["entry_vs_zone_atr15"] = ""
     i, c = _at(ctx.t_h2, ctx.h2, info.get("h2"))
     f["h2_range_atr"] = round((c.h - c.l) / ctx.atrh2[i], 3) if c is not None and ctx.atrh2[i] else ""
     # news-like candles: the biggest of the last 4 closed M15 candles, and the last one
@@ -195,7 +204,7 @@ def write_all(rows, data, days, names, data_dir=None, pack=False, extra=None, fi
                str(int((sig_t - info["mfi_peak1"]) // 60) if info.get("mfi_peak1") else ""),
                str(ft["tooth_zone_atr"]), str(ft["h2_range_atr"]), str(ft["m15_max_range_atr4"]),
                str(ft["m15_last_range_atr"]), str(ft["m2_max_range_atr30"]), str(ft["m2_wick_frac30"]),
-               str(ft["m2_flips30"]), str(ft["m2_big_candles30"]), str(ft["stretch_atr"])]
+               str(ft["m2_flips30"]), str(ft["m2_big_candles30"]), str(ft["stretch_atr"]), str(ft["entry_vs_zone_atr15"])]
         trades.append(row)
         paths.append(f"{tid}|{_line('P', pre, sgn, sig.entry, risk)}|{_line('F', post, sgn, sig.entry, risk)}")
     with open("analysis_trades.csv", "w", encoding="utf-8", newline="\n") as f:

@@ -6,6 +6,8 @@ name: Trades list
 # wave_debug:   adds the SHORT debug (P1, P2 ...) after the list, inside trades_result.txt.
 # claude_debug: writes the LONG debug for Claude into claude_debug.txt (download it from the run's Artifacts);
 #               with this tick nothing is sent to Telegram.
+# analysis_export: writes the analysis_* files for Claude's fixed analysis report (smaller than claude_debug).
+# data_pack:    with analysis_export, also market_data.zip (the 1-minute data) for re-running the engine.
 on:
   workflow_dispatch:
     inputs:
@@ -65,6 +67,14 @@ on:
         description: "Make the long debug file for Claude (no Telegram)"
         type: boolean
         default: false
+      analysis_export:
+        description: "Make the analysis files for Claude (analysis_*.csv/.gz), enough to try exits and filters offline"
+        type: boolean
+        default: false
+      data_pack:
+        description: "With the analysis files: also pack the 1-minute data (market_data.zip) so Claude can re-run the engine"
+        type: boolean
+        default: false
 
 jobs:
   trades:
@@ -113,6 +123,8 @@ jobs:
           SUMMARY_ONLY: ${{ github.event.inputs.summary_only }}
           WAVE_DEBUG: ${{ github.event.inputs.wave_debug }}
           CLAUDE_DEBUG: ${{ github.event.inputs.claude_debug }}
+          ANALYSIS_EXPORT: ${{ github.event.inputs.analysis_export }}
+          DATA_PACK: ${{ github.event.inputs.data_pack }}
           SHOW_FLAGS: ${{ format('{0},{1},{2}', github.event.inputs.show_losses, github.event.inputs.show_neutral, github.event.inputs.show_profits) }}
         run: python -u trades.py
       - name: Save the result files
@@ -124,4 +136,9 @@ jobs:
             trades_result.txt
             claude_debug.txt
             LionsGate_trades.csv
+            analysis_header.txt
+            analysis_trades.csv
+            analysis_paths.txt.gz
+            analysis_days.csv
+            market_data.zip
           if-no-files-found: ignore

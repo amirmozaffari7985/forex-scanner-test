@@ -19,6 +19,11 @@ import engine as S
 
 BE_R = 0.0   # after 1R the stop moves to the entry plus this many R (0 = exactly the entry)
 TP_R = 3.0
+# MONEY MODEL of every result in Telegram and in the files (fixed by the trader): a fixed 0.01 lot, 0.10 dollar per pip
+# on every pair, a spread of 1.4 pips paid on every trade, a start account of 100 dollars.
+SPREAD_PIPS = 1.4
+PIP_USD = 0.10
+ACCOUNT_START = 100.0
 
 
 def pip_size(name: str) -> float:
@@ -89,6 +94,20 @@ def _r(x):
     return f"{x:g}R" if abs(x) > 1e-9 else "0R"
 
 
+def usd_net(j, key="realized_r") -> float:
+    """Result of a trade in dollars, the spread already paid."""
+    return (j[key] * j["risk_pips"] - SPREAD_PIPS) * PIP_USD
+
+
+def usd_move(j, key="mfe_r") -> float:
+    """A price move in dollars (no spread): the risk of the trade is risk_pips pips."""
+    return j[key] * j["risk_pips"] * PIP_USD
+
+
+def _d(x: float) -> str:
+    return f"{x:+.2f}$"
+
+
 def _t(t, ref):
     """MetaTrader time of a candle; with the date when it is not on the signal's day."""
     if t is None:
@@ -133,17 +152,17 @@ def trade_block(name, sig, j) -> str:
     mark = MARKS[j["cls"]]
     if j["cls"] == "EXCELLENT" and j["mfe_r"] >= 6.0:   # an even bigger move: three ticks
         mark = "✅✅✅"
-    head = f"{server_hm(t)} - {name} - {direction} - {mark} {_r(round(j['realized_r'], 1))}"
-    return "\n".join([head] + candle_lines(sig) + [f"Highest possible TP: {j['mfe_r']:.1f}R"])
+    head = f"{server_hm(t)} - {name} - {direction} - {mark} {_d(usd_net(j))}"
+    return "\n".join([head] + candle_lines(sig) + [f"Highest possible TP: {_d(usd_move(j))}"])
 
 
 def totals_lines(items) -> List[str]:
     counts = {k: sum(1 for _, _, j in items if j["cls"] == k) for k in NAMES}
-    total = sum(j["realized_r"] for _, _, j in items)
+    total = sum(usd_net(j) for _, _, j in items)
     buys = sum(1 for _, g, _ in items if g.direction == "BUY")
     out = [f"کل معامله‌ها: {len(items)} (خرید {buys} | فروش {len(items) - buys})"]
     out += [f"{NAMES[k]}: {v}" for k, v in counts.items() if k != "OPEN" or v]
-    out.append(f"مجموع نتیجه با هدف ۳R و ریسک‌فری: {total:+.1f}R")
+    out.append(f"مجموع نتیجه با اسپرد: {total:+.2f}$ | اکانت {ACCOUNT_START:.0f}$ می‌شود {ACCOUNT_START + total:.2f}$")
     return out
 
 
@@ -163,7 +182,7 @@ def format_report(items, day_label: str, tehran_hm) -> List[str]:
     head = f"📊 گزارش روزانه {day_label}"
     if not items:
         return [f"{head}\nامروز سیگنالی صادر نشد."]
-    lines = [head, "ساعت‌ها به وقت متاتریدر (کندل ورود). R = برابر ریسک.", "",
+    lines = [head, f"ساعت‌ها به وقت متاتریدر (کندل ورود). حجم ۰.۰۱ لات، اسپرد {SPREAD_PIPS:g} پیپ، نتیجه‌ها به دلار.", "",
              day_label.replace("-", "/") + SEP, ""]
     for name, sig, j in sorted(items, key=lambda x: x[1].time):
         lines += [trade_block(name, sig, j), ""]
@@ -172,22 +191,23 @@ def format_report(items, day_label: str, tehran_hm) -> List[str]:
 
 
 def status_text(name, sig, j) -> str:
-    """One short line: how a signal of the day is doing right now."""
+    """One short line: how a signal of the day is doing right now (dollars, the spread paid)."""
     t = (sig.info or {}).get("signal", sig.time)
     d = "BUY↗️" if sig.direction == "BUY" else "SELL↘️"
     head = f"{server_hm(t)} - {name} - {d} - "
     tr = j["trade"]
     if tr == "SL":
-        return head + "❌ حد ضرر خورد (-1R)"
+        return head + f"❌ حد ضرر خورد ({_d(usd_net(j))})"
     if tr == "TP":
-        return head + "✅ به هدف ۳R رسید (+3R)"
+        return head + f"✅ به هدف ۳ برابر ریسک رسید ({_d(usd_net(j))})"
     if tr == "BE":
-        return head + f"⚪ تا {j['mfe_r']:.1f}R رفت و به نقطه ورود برگشت (0R)"
+        return head + f"⚪ تا {_d(usd_move(j))} رفت و به نقطه ورود برگشت ({_d(usd_net(j))})"
+    now = usd_net(j, "end_r")
     if j["mfe_r"] >= 1.0:
-        return head + f"⏳ باز است | تا {j['mfe_r']:.1f}R رفته، حد ضرر روی ورود | الان {j['end_r']:+.1f}R"
+        return head + f"⏳ باز است | تا {_d(usd_move(j))} رفته، حد ضرر روی ورود | الان {_d(now)}"
     if j["end_r"] >= 0:
-        return head + f"⏳ باز است | الان در سود ({j['end_r']:+.1f}R) | بیشترین {j['mfe_r']:.1f}R"
-    return head + f"⏳ باز است | الان در ضرر ({j['end_r']:+.1f}R) | بیشترین {j['mfe_r']:.1f}R"
+        return head + f"⏳ باز است | الان در سود ({_d(now)}) | بیشترین {_d(usd_move(j))}"
+    return head + f"⏳ باز است | الان در ضرر ({_d(now)}) | بیشترین {_d(usd_move(j))}"
 
 
 def format_status(items, label: str) -> List[str]:
@@ -198,8 +218,8 @@ def format_status(items, label: str) -> List[str]:
     for name, sig, j in sorted(items, key=lambda x: x[1].time):
         lines.append(status_text(name, sig, j))
     still = sum(1 for _, _, j in items if j["trade"] == "OPEN")
-    total = sum(j["realized_r"] for _, _, j in items)
-    lines += ["", f"باز: {still} | بسته: {len(items) - still} | جمع تا الان: {total:+.1f}R"]
+    total = sum(usd_net(j, "realized_r") for _, _, j in items)
+    lines += ["", f"باز: {still} | بسته: {len(items) - still} | جمع تا الان (بسته‌ها با اسپرد): {total:+.2f}$"]
     return _chunks(lines)
 
 

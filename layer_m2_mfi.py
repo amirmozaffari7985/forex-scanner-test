@@ -18,6 +18,14 @@ is the line that must not be crossed, and the entry is a close ABOVE its high pl
              by twice the candle size from the top). The entry is that close.
   The M15 cancel (made by the M15 layer) kills everything. One trade per setup.
 
+SHADOW TEST (confirm_on): at the entry close the trade is only PRETENDED (entry E0, stop S0 as usual). The next candles decide:
+  * the price reaches the stop S0           -> the pretended trade is dead: NO trade, the reference is cancelled and the layer waits
+                                               for the next MFI jump;
+  * the price went against it by confirm_test x risk and a candle closes back at E0 or better -> the REAL entry, at that close,
+                                               with the same stop S0;
+  * the price did not go against it that far within confirm_wait candles -> the REAL entry at that candle's close, same stop;
+  * confirm_max candles without a decision  -> no trade.
+
 MY DEFAULTS (not given by the trader; change them in CONFIG or tell me):
   cancel_tol 0.1    "a little above the line" = 10 % of the reference candle size.
   entry on close    the entry needs a 2-minute candle that CLOSES beyond the level (a touch with the wick is not enough).
@@ -44,11 +52,16 @@ NEEDS_M1 = False
 M15_RETRACE = False         # the engine starts this layer at the M15 break
 
 CONFIG = {
-    "cancel_tol": 0.10,         # MY DEFAULT: the reference is cancelled when the price passes its far line by this x S
-    "entry_size": 1.0,          # the entry line is this x S beyond the near line of the reference candle (1 = twice S from the top)
+    "cancel_tol": 0.05,         # MY DEFAULT: the reference is cancelled when the price passes its far line by this x S
+    "entry_size": 3.0,          # the entry line is this x S beyond the near line of the reference candle (1 = twice S from the top; 3 = four S from the top)
     "atr_period": 14,           # ATR on the 2-minute candles (only for the stop)
-    "stop_buffer_atr": 0.3,     # MY DEFAULT: extra room behind the extreme, x ATR
+    "stop_buffer_atr": 0.6,     # MY DEFAULT: extra room behind the extreme, x ATR
     "min_risk_atr": 1.0,        # MY DEFAULT: the stop is never closer than this to the entry, x ATR
+    # THE SHADOW TEST (the entry filter): when the entry line is closed through, the trade is only PRETENDED.
+    "confirm_on": False,       # the shadow test: it helped at entry_size 1, it did NOT help at entry_size 3 (December test)
+    "confirm_test": 0.7,        # MY DEFAULT: an adverse move of this part of the risk (0.7 = near the stop) counts as "the retracement started"
+    "confirm_wait": 5,          # MY DEFAULT: if the price does not move against the pretended trade that far within this many 2-minute candles, it enters
+    "confirm_max": 15,          # MY DEFAULT: the longest the test may last (2-minute candles); after that the trade is dropped
 }
 
 WARMUP_SECONDS = 60 * 60
@@ -90,6 +103,7 @@ class Setup:
         self.ref_i = None         # index of the reference candle
         self.first_t = None       # open time of the first reference candle of this setup
         self.moves = 0
+        self.pend = None          # the pretended trade of the shadow test
 
     @property
     def sell(self):
@@ -106,7 +120,13 @@ class Setup:
         if c.t < self.start_close or idx < 1:
             return events, None
         d = self.direction
-        if self.ref_i is not None:
+        if self.pend is not None:
+            out = self._shadow(idx, c, events)
+            if out is not None:
+                return events, out
+            if self.pend is not None:          # the test goes on: nothing else changes meanwhile
+                return events, None
+        elif self.ref_i is not None:
             ref = ctx.m2[self.ref_i]
             size = ref.h - ref.l
             tol = float(cfg["cancel_tol"]) * size
@@ -116,7 +136,12 @@ class Setup:
                 self.ref_i = None
             # 2) entry: a close beyond the line (candle size x entry_size past the near line of the reference)
             elif ((c.c < ref.l - float(cfg["entry_size"]) * size) if sell else (c.c > ref.h + float(cfg["entry_size"]) * size)):
-                return events, self._entry(idx, c)
+                sig = self._entry(idx, c)
+                if sig is None or not cfg["confirm_on"]:
+                    return events, sig
+                self.pend = {"sig": sig, "idx": idx, "e0": c.c, "t0": c.t, "adv": 0.0, "k": 0}
+                events.append(("M2_MFI_SHADOW", f"{d} entry0={c.c} stop={sig['stop']}"))
+                return events, None
         # 3) a new jump of the MFI: this candle is the (new) reference
         s, sp = ctx.state[idx], ctx.state[idx - 1]
         if s is not None and sp is not None and ((s == 100 and sp == 0) if sell else (s == 0 and sp == 100)):
@@ -128,6 +153,30 @@ class Setup:
                 self.ref_i = idx
                 events.append(("M2_MFI_REF", f"{d} ref={c.t} H={c.h} L={c.l}"))
         return events, None
+
+    def _shadow(self, idx: int, c: Candle, events):
+        """One candle of the shadow test. Returns the real entry or None (the test goes on, or the trade is dropped)."""
+        cfg, p, sell = self.ctx.cfg, self.pend, self.sell
+        stop, e0 = p["sig"]["stop"], p["e0"]
+        risk = abs(stop - e0)
+        p["k"] += 1
+        if (c.h >= stop) if sell else (c.l <= stop):                   # the pretended trade hit its stop: no trade
+            events.append(("M2_MFI_SHADOW_STOP", f"{self.direction} t={c.t}"))
+            self.pend, self.ref_i = None, None
+            return None
+        p["adv"] = max(p["adv"], ((c.h - e0) if sell else (e0 - c.l)) / risk)
+        back = (c.c <= e0) if sell else (c.c >= e0)
+        real = (p["adv"] >= float(cfg["confirm_test"]) and back) or (p["adv"] < float(cfg["confirm_test"]) and p["k"] >= int(cfg["confirm_wait"]))
+        if real:
+            sig = dict(p["sig"])
+            sig["entry"] = c.c
+            sig["info"] = dict(sig["info"], signal=c.t, shadow_entry=e0, shadow_t=p["t0"], shadow_adv=round(p["adv"], 3), shadow_candles=p["k"])
+            self.pend = None
+            return sig
+        if p["k"] >= int(cfg["confirm_max"]):
+            events.append(("M2_MFI_SHADOW_DROP", f"{self.direction} t={c.t}"))
+            self.pend, self.ref_i = None, None
+        return None
 
     def _entry(self, idx: int, c: Candle):
         ctx, cfg = self.ctx, self.ctx.cfg

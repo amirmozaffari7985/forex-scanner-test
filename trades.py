@@ -216,7 +216,7 @@ def main():
 
     out = [f"📈 بک‌تست {days[0][0]} تا {days[-1][0]} ({len(days)} روز کاری)",
            ("نمایش: فقط " + " و ".join(want_names)) if want else "نمایش: همه معامله‌ها",
-           "ساعت‌ها به وقت متاتریدر (کندل ورود). R = برابر ریسک."]
+           f"ساعت‌ها به وقت متاتریدر (کندل ورود). حجم ۰.۰۱ لات، اسپرد {R.SPREAD_PIPS:g} پیپ، نتیجه‌ها به دلار."]
     if pct:
         out.append(f"حداقل کشش از کانال: {pct}٪ اندازهٔ کندل")
     out.append("")
@@ -230,13 +230,13 @@ def main():
         out.append(R.trade_block(n, sig, j))
         out.append("")
     cnt = {k: sum(1 for r in rows if r[4]["cls"] == k) for k in R.NAMES}
-    total = sum(r[4]["realized_r"] for r in rows)
+    total = sum(R.usd_net(r[4]) for r in rows)
     buys = sum(1 for r in rows if r[3].direction == "BUY")
     mark = len(out) + 1
     out += ["", "═══ جمع‌بندی ═══", f"معامله‌های نمایش‌داده‌شده: {len(rows)}"
                     + (f" از کل {all_count}" if want else "") + f" (خرید {buys} | فروش {len(rows) - buys})"]
     out += [f"{R.NAMES[k]}: {v}" for k, v in cnt.items() if k != "OPEN" or v]
-    out.append(f"مجموع نتیجه با هدف ۳R و ریسک‌فری: {total:+.1f}R")
+    out.append(f"مجموع نتیجه با اسپرد: {total:+.2f}$ | اکانت {R.ACCOUNT_START:.0f}$ می‌شود {R.ACCOUNT_START + total:.2f}$")
     trade_list = (head + [""] + out[mark:]) if only_summary else list(out)   # the file keeps the full list either way
     first, last = days[0][0].replace("-", "/"), days[-1][0].replace("-", "/")
     if want_wave:

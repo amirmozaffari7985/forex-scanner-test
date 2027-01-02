@@ -181,9 +181,7 @@ def _result_text(j: dict) -> str:
     mark = R.MARKS[j["cls"]]
     if j["cls"] == "EXCELLENT" and j["mfe_r"] >= 6.0:
         mark = "✅✅✅"
-    r = round(j["realized_r"], 1)
-    val = R._r(r)
-    return f"{mark} - ({val})" if r < 0 else f"{mark} - {val}"
+    return f"{mark} - {R._d(R.usd_net(j))}"
 
 
 def _wave_lines(n: int, wave: dict, judged: dict, ref: int, cfg: dict) -> Tuple[List[str], dict]:
@@ -221,7 +219,7 @@ def _wave_lines(n: int, wave: dict, judged: dict, ref: int, cfg: dict) -> Tuple[
             j = judged.get(id(sig))
             if j is not None:
                 body.append(f"Result: {_result_text(j)}")
-                body.append(f"Highest possible TP: {j['mfe_r']:.1f}R")
+                body.append(f"Highest possible TP: {R._d(R.usd_move(j))}")
             stats["trade"] = True
         else:
             if line:
